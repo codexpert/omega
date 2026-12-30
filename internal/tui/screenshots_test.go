@@ -107,6 +107,50 @@ func (*demoMail) Load(context.Context, services.Item, string, services.Range) (s
 	return c, nil
 }
 
+type demoShiba struct{ fakeZones }
+
+func (*demoShiba) Account() string { return "acme-postshiba" }
+func (*demoShiba) Kind() string    { return "postshiba" }
+func (*demoShiba) Panes(services.Item) []services.Pane {
+	return []services.Pane{{ID: "sending", Title: "Sending", Ranges: []services.Range{services.Week, services.Month, services.Day}}, {ID: "messages", Title: "Messages"},
+		{ID: "failures", Title: "Failures", Ranges: []services.Range{services.Week, services.Month}}, {ID: "suppressions", Title: "Suppressed", Manual: true}, {ID: "settings", Title: "Settings"}}
+}
+
+func (*demoShiba) Load(_ context.Context, _ services.Item, pane string, _ services.Range) (services.Content, error) {
+	if pane == "messages" {
+		t := &services.Table{Columns: []services.Column{{Name: "TIME", Width: 15}, {Name: "STATUS", Width: 12}, {Name: "TO", Width: 32}, {Name: "SENDING DOMAIN", Width: 24}, {Name: "DETAILS"}}}
+		for _, r := range [][]string{
+			{"18 Jan 16:42:10", "delivered", "maria@mail.example", "acme.example", "Accepted by the recipient's server"},
+			{"18 Jan 16:41:55", "opened", "li@corp.example", "acme.example", "The recipient opened the message"},
+			{"18 Jan 16:39:02", "retrying", "omar@inbox.example", "widgets.example", "The server did not answer; it will be tried again"},
+			{"18 Jan 16:36:47", "delivered", "jo@mail.example", "acme.example", "Accepted by the recipient's server"},
+			{"18 Jan 16:31:20", "bounced", "old-address@corp.example", "widgets.example", "The mailbox does not exist"},
+			{"18 Jan 16:30:08", "clicked", "ana@inbox.example", "acme.example", "The recipient clicked a link"},
+			{"18 Jan 16:27:33", "not sent", "former@mail.example", "acme.example", "The address is on the suppression list"},
+			{"18 Jan 16:25:51", "delivered", "billing@corp.example", "acme.example", "Accepted by the recipient's server"},
+		} {
+			t.Rows = append(t.Rows, services.Row{Cells: r})
+		}
+		return services.Content{List: t}, nil
+	}
+	c := services.Content{BadLabel: "bounce",
+		Stats: []services.Fact{{Label: "Sent", Value: "7420"}, {Label: "Delivered", Value: "7318 (98.63%)"}, {Label: "Bounced", Value: "88 (1.19%)"},
+			{Label: "Spam reports", Value: "1 (0.01%)"}, {Label: "Retries", Value: "264"}, {Label: "Not sent", Value: "24"}},
+		Tops: []services.Top{
+			{Title: "Why mail failed", Rows: []services.Count{{Label: "mailbox does not exist", N: 47}, {Label: "address is suppressed", N: 24}, {Label: "gave up after retrying", N: 22}, {Label: "mailbox is full", N: 12}, {Label: "against the server's policy", N: 7}}},
+			{Title: "Why mail was retried", Rows: []services.Count{{Label: "server did not answer", N: 118}, {Label: "domain does not exist", N: 91}, {Label: "too many connections", N: 38}, {Label: "mailbox is full", N: 17}}},
+			{Title: "Failed, by recipient's domain", Rows: []services.Count{{Label: "mail.example", N: 52}, {Label: "corp.example", N: 34}, {Label: "inbox.example", N: 26}}},
+			{Title: "Failed, by sending domain", Rows: []services.Count{{Label: "acme.example", N: 71}, {Label: "widgets.example", N: 41}}},
+			{Title: "Sent, by cluster", Rows: []services.Count{{Label: "acme-production", N: 6180}, {Label: "widgets-mail", N: 1240}}},
+			{Title: "Bounced, by cluster", Rows: []services.Count{{Label: "acme-production", N: 51}, {Label: "widgets-mail", N: 37}}},
+		}}
+	bad := []int64{9, 14, 3, 2, 17, 31, 12}
+	for i, v := range []int64{900, 1240, 310, 280, 1510, 1820, 1360} {
+		c.Chart = append(c.Chart, services.Point{Label: time.Date(2026, 1, 12+i, 0, 0, 0, 0, time.UTC).Format("2 Jan"), Value: v, Bad: bad[i]})
+	}
+	return c, nil
+}
+
 // TestScreenshots writes the README's screens, with made-up data, as terminal
 // output. docs/screenshots.sh turns them into pictures.
 func TestScreenshots(t *testing.T) {
@@ -256,6 +300,15 @@ func TestScreenshots(t *testing.T) {
 	save("postmark", 14)
 	follow(a, enter)
 	save("postmark-sending", 34)
+	a.b.Services = []services.Service{&demoShiba{}}
+	a.items = []services.Item{{ID: "acme", Account: "acme-postshiba", Kind: "postshiba", Type: "team", Name: "Acme", Health: services.OK,
+		Summary: "sending active, 7d: 7420 sent, 1.19% bounced, 0.01% complaints", Mail: &services.Mail{Sent: 7420, Bounced: 88, Spam: 1}}}
+	a.tabs[3] = newServices()
+	press(a, "4")
+	follow(a, enter)
+	save("postshiba-sending", 39)
+	follow(a, tab)
+	save("postshiba-messages", 18)
 	press(a, "5")
 	save("activity", 16)
 }

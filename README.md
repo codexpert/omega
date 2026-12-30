@@ -120,6 +120,10 @@ Every mail server with its last 7 days. Sending domains are listed below them.
 
 The team and each cluster open with the same kind of views: **Sending** (24 hours, 7 or 30 days, with why mail failed or was retried), **Messages**, **Failures** and **Settings**. The team also has **Suppressed**. `Enter` on a message shows its full history. PostShiba gives no subjects, so none are shown.
 
+![Sending statistics of a PostShiba team](docs/screenshots/postshiba-sending.png)
+
+![Latest messages of a PostShiba team](docs/screenshots/postshiba-messages.png)
+
 When 20 or more items of one kind have a problem, such as customers' unverified domains, Overview shows them as one line. `Enter` lists them.
 
 ### Activity
