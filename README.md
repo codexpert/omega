@@ -1,23 +1,222 @@
 # Omega
 
-One terminal app for servers, GitHub, DNS/CDN and email. Built with Go and Bubble Tea.
+Omega is a command center for your terminal. It puts servers, GitHub, DNS, CDN and email in one place, so you can see what needs attention and act on it without opening a dozen dashboards.
 
-## Start
+- **Servers:** CPU, memory, disk, network, failed services, live logs, SSH, commands on several servers at once, service and container restarts, reboots.
+- **GitHub:** pull requests and issues across your organizations. Approve, merge, comment, close.
+- **Services:** Cloudflare traffic, DNS, security events and certificates; Postmark sending, bounces and message delivery; Bunny and PostShiba health.
+- **Activity:** a log of every action you took from Omega.
+
+Nothing is installed on your servers. Omega uses your own `ssh`, your `gh` login and API tokens kept in the system keychain.
+
+![Overview: everything that needs attention](docs/screenshots/overview.png)
+
+*All screenshots use made-up data.*
+
+## Contents
+
+[Install](#install) · [The omega command](#the-omega-command) · [First run](#first-run) · [Screens](#screens) · [Commands](#commands) · [Accounts](#accounts) · [Server logins and overrides](#server-logins-and-overrides) · [Settings](#settings) · [Keys](#keys) · [Safety](#safety) · [Problems](#problems) · [Development](#development)
+
+## Install
+
+You need Go 1.27 or newer, `ssh`, and the [GitHub CLI](https://cli.github.com) logged in with `gh auth login`. Omega is built and tested on macOS.
 
 ```sh
+git clone https://github.com/codexpert/omega.git
+cd omega
 go build -o bin/omega ./cmd/omega
-./bin/omega                              # the app
-./bin/omega auth add hetzner <name>      # one per Hetzner project
-./bin/omega auth add digitalocean <name>
-./bin/omega auth add cloudflare <name>   # also: bunny, postmark, postshiba
-./bin/omega doctor                       # check the setup (--ssh also tries every server)
+./bin/omega
 ```
 
-`auth add` says which permissions to pick, checks the token, and saves it in the macOS Keychain. GitHub uses your `gh` login. Press `?` in the app for all keys.
+To update: `git pull`, then run the `go build` line again.
 
-## Files
+## The omega command
 
-Everything is in `~/.omega` (or `$OMEGA_HOME`):
+To type `omega` from any folder, add an alias. For zsh, the macOS default, run this once from the project folder:
+
+```sh
+echo "alias omega='$PWD/bin/omega'" >> ~/.zshrc
+source ~/.zshrc
+```
+
+For bash, use `~/.bashrc` instead of `~/.zshrc`.
+
+If you would rather not use an alias, `go install ./cmd/omega` puts the program in `~/go/bin`. That folder must be in your `PATH`, and you run `go install` again after each update.
+
+The rest of this page assumes `omega` works.
+
+## First run
+
+```sh
+omega auth add hetzner acme-hetzner    # shows where to make the token, then asks for it
+omega doctor                           # checks the config, ssh, GitHub and every account
+omega                                  # opens the app
+```
+
+Set your GitHub organizations under `github: orgs:` in the config file (`omega config` prints its path).
+
+## Screens
+
+### Servers
+
+![Server list](docs/screenshots/servers.png)
+
+`Enter` opens a server, with its services, containers and processes:
+
+![One server](docs/screenshots/server.png)
+
+### GitHub
+
+![Pull requests](docs/screenshots/github.png)
+
+### Cloudflare
+
+Every domain with its last 24 hours. `o` changes the sorting.
+
+![Cloudflare domains](docs/screenshots/cloudflare.png)
+
+`Enter` opens a domain. `Tab` moves between Traffic, DNS, Security and Settings, and `t` switches between 24 hours, 7 days and 30 days.
+
+![Traffic of one domain](docs/screenshots/cloudflare-traffic.png)
+
+DNS records that point to one of your servers name it. `s` opens that server.
+
+![DNS records of one domain](docs/screenshots/cloudflare-dns.png)
+
+### Postmark
+
+Every mail server with its last 7 days. Sending domains are listed below them.
+
+![Postmark servers](docs/screenshots/postmark.png)
+
+`Enter` opens a server:
+
+- **Sending:** daily chart, and why, from whom and to whom mail failed.
+- **Messages:** the latest 500 per stream. `Enter` shows whether one was delivered, and the receiving server's reply. Message text is never shown.
+- **Bounces:** each with its reason.
+- **Suppressed:** addresses Postmark no longer sends to. `/` finds one. This list can be long, so it reloads only when you press `r`.
+- **Settings:** tracking, streams and webhooks.
+
+![Sending statistics of one server](docs/screenshots/postmark-sending.png)
+
+When 20 or more items of one kind have a problem, such as customers' unverified domains, Overview shows them as one line. `Enter` lists them.
+
+### Activity
+
+![Actions taken from Omega](docs/screenshots/activity.png)
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `omega` | Opens the app |
+| `omega auth add <type> <name>` | Checks an API token and saves it. Same name again replaces the token |
+| `omega auth add <type> <name> --ssh-user <user>` | Same, and sets the SSH login for that account's servers |
+| `omega auth list` | Lists accounts and whether their token is saved |
+| `omega auth remove <name>` | Deletes the account and its token from this computer. Revoke the token at the provider too |
+| `omega doctor` | Checks the config, `ssh`, GitHub and every account |
+| `omega doctor --ssh` | Same, and logs in to every server |
+| `omega servers` | Prints all servers |
+| `omega servers --json` | Same, as JSON for scripts |
+| `omega config` | Prints the path of the config file |
+| `omega version` | Prints the version |
+| `omega help` | Prints this list |
+
+Types: `hetzner`, `digitalocean`, `cloudflare`, `bunny`, `postmark`, `postshiba`.
+
+## Accounts
+
+`omega auth add` tells you where to create each token and which permissions to pick. Paste the token when asked; nothing shows while you paste. Restart Omega afterwards.
+
+```sh
+omega auth add hetzner      acme-hetzner
+omega auth add digitalocean acme-do
+omega auth add cloudflare   acme-cf
+omega auth add bunny        acme-bunny
+omega auth add postmark     acme-postmark
+omega auth add postshiba    acme-postshiba
+```
+
+### Several accounts with one provider
+
+Run `auth add` again with another name, as often as you like. Everything appears together in the app, and `/` filters by account name.
+
+```sh
+omega auth add cloudflare acme-cf
+omega auth add cloudflare client-cf
+
+omega auth add hetzner acme-production
+omega auth add hetzner acme-staging
+```
+
+- Every name must be unique, even across providers. Use letters, digits, dots, dashes or underscores, up to 32 characters.
+- **Hetzner:** a token covers one project, so add one account per project.
+- **Cloudflare:** one token can cover several Cloudflare accounts. If it does, you need only one entry, and the OWNER column shows which account a domain belongs to.
+- **Postmark:** use the *Account* API token, not a server token.
+- **PostShiba:** use a Full access key, or a safer Support key entered as `TEAMID:KEY`, which shows team health only.
+
+A token can also come from the environment, which wins over the keychain: `OMEGA_TOKEN_ACME_CF` for the account `acme-cf`. The account must still be in `accounts.yaml`.
+
+## Server logins and overrides
+
+Omega finds servers through Hetzner, DigitalOcean and `~/.ssh/config`, and logs in to the ones from a provider as `root`. If you connect another way, say so in `config.yaml`, then restart Omega.
+
+**One server.** If you use `ssh ploi@203.0.113.10` for the server named `web-1`:
+
+```yaml
+overrides:
+  web-1: {user: ploi}
+```
+
+Use the exact name from `omega servers`, including capitals. An override can set:
+
+```yaml
+overrides:
+  web-1: {user: ploi}
+  db-1: {user: deploy, port: 2222, key: ~/.ssh/deploy}
+  api-1: {host: 10.0.0.5}             # connect to another address
+  scratch: {hide: true}               # leave it out of Omega
+  acme-staging/web-1: {user: ploi}    # two servers share a name: account/name
+```
+
+**All servers of one account:**
+
+```sh
+omega auth add hetzner acme-hetzner --ssh-user ploi
+```
+
+**All servers found through a provider:**
+
+```yaml
+ssh:
+  user: ploi
+```
+
+The most specific setting wins: an override, then the account, then `ssh: user:`. If a provider's server is also in `~/.ssh/config`, that entry is used for the login.
+
+**Servers from any other company:**
+
+```yaml
+servers:
+  - name: legacy-db
+    host: 203.0.113.20
+    user: root
+    provider: ovh     # just a label
+```
+
+### SSH access
+
+Your public key must be in `~/.ssh/authorized_keys` of the user Omega logs in as. If your key has a passphrase, load it first, because Omega cannot ask for it in the background:
+
+```sh
+ssh-add --apple-use-keychain ~/.ssh/id_rsa
+```
+
+Restarting services, rebooting over SSH and reading root-only logs need `root` or `sudo` without a password. Performance and other logs work without it.
+
+## Settings
+
+Everything is in `~/.omega`, or in `$OMEGA_HOME` if you set it:
 
 | File | What |
 |---|---|
@@ -26,26 +225,73 @@ Everything is in `~/.omega` (or `$OMEGA_HOME`):
 | `audit.jsonl` | Every action taken from Omega, including the text of commands you run |
 | `cache/` | Last known data, for a fast start |
 
-## Servers
+The main settings in `config.yaml`:
 
-They come from the Hetzner and DigitalOcean APIs, `~/.ssh/config`, and `servers:` in the config. Nothing is installed on them: Omega uses your own `ssh`, keys and known hosts.
+```yaml
+github:
+  orgs: [acme, acme-labs]
 
-- A host key you have not accepted is never accepted in the background. Press `s` to log in once.
+ssh:
+  user: root            # default login for servers found through a provider
+  import_config: true   # also list hosts from ~/.ssh/config
+  ignore: [orb]         # ~/.ssh/config hosts to skip
+
+refresh:
+  servers: 2m           # at least 30s
+  metrics: 15s          # at least 5s
+  github: 5m            # at least 30s
+
+logs:                   # extra files for the log picker
+  - /home/*/*/storage/logs/*.log
+
+read_only: false        # true turns off every action; SSH logins still work
+```
+
+## Keys
+
+`?` shows these in the app.
+
+| Where | Keys |
+|---|---|
+| Everywhere | `1`-`5` or `Tab` switch tab, `/` filter, `r` refresh, `Esc` back, `q` back or quit |
+| Servers | `Enter` open, `s` SSH, `l` logs, `p` power, `!` run a command, `Space` mark several for `!`, `o` sort, `y` copy IP, `w` provider console |
+| One server | `Tab` switch list, `Enter` actions, `l` logs for the row, `L` choose any log |
+| Logs | `/` filter, `e` errors and warnings only, `Space` pause, `w` wrap |
+| GitHub | `p` pull requests, `i` issues, `m` only mine, `Enter` open, `o` browser, `a` actions |
+| Services | `Left`/`Right` provider, `o` sort, `Enter` open, `a` actions, `w` dashboard |
+| One domain or mail server | `Tab` switch view, `t` time range, `Enter` details, `y` copy, `s` go to the server a DNS record points at |
+
+## Safety
+
+- Reboot, shut down, power off and reset ask you to type the server's name. Merging asks for the pull request number. Other actions ask for a yes.
+- Every action is logged in `audit.jsonl`. Do not type secrets into `!` commands, because their text is logged.
 - After a refused login Omega stops trying, so it cannot get your address banned. `s`, or `r` on the server's page, tries again.
-- Service, reboot and root-only log features need root or passwordless `sudo`.
-- Port forwards in `~/.ssh/config` are not opened by Omega.
+- A server's host key is never accepted in the background. Press `s` to log in once and check it.
+- Port forwards in `~/.ssh/config` are not opened.
 
-`read_only: true` in the config turns off every action. SSH logins still work.
+Start with read-only tokens, and add write permission only for the actions you want.
 
-## Tests
+## Problems
+
+| You see | Do this |
+|---|---|
+| Login refused | Check the user with `ssh user@host`, then set an [override](#server-logins-and-overrides) |
+| Host key not accepted | Press `s` on the server and accept it once |
+| `token needs permission ...` | Add that permission at the provider. If that creates a new token, run `omega auth add` again with the same name |
+| A new account or setting is missing | Restart Omega |
+| Anything else | `omega doctor --ssh` |
+
+## Development
 
 ```sh
 go test ./...
 OMEGA_DOCKER=1 go test ./internal/tui ./internal/inspect ./test/vps   # throwaway servers
 OMEGA_LIVE=1 go test ./internal/tui ./internal/github                 # reads GitHub, changes nothing
 OMEGA_LIVE_CLOUDFLARE=<account> go test ./internal/tui                # reads a saved Cloudflare account
+OMEGA_LIVE_POSTMARK=<account> go test ./internal/tui                  # reads a saved Postmark account
+./docs/screenshots.sh                                                 # redraws the screenshots (macOS)
 ```
 
-## Adding a provider
+Reading from Hetzner, Cloudflare, Postmark and GitHub is tested with real accounts; actions on them are tested against simulated replies. DigitalOcean, Bunny and PostShiba are tested only against simulated replies so far.
 
-Servers: implement `infra.Provider`. Anything else: implement `services.Service`, and `services.Paneler` for a page with several views (see `services/cloudflare/panes.go`). Then add it to `internal/app/app.go`, `config.AccountTypes` and the guide in `internal/cli/auth.go`.
+**Adding a provider.** Servers: implement `infra.Provider`. Anything else: implement `services.Service`, and `services.Paneler` for a page with several views (see `internal/services/cloudflare/panes.go`). Then add it to `internal/app/app.go`, `config.AccountTypes` and the guide in `internal/cli/auth.go`.
