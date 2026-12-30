@@ -1,3 +1,5 @@
+<img src="docs/logo.svg" width="112" alt="Omega logo">
+
 # Omega
 
 Omega is a command center for your terminal. It puts servers, GitHub, DNS, CDN and email in one place, so you can see what needs attention and act on it without opening a dozen dashboards.
