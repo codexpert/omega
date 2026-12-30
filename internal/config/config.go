@@ -78,8 +78,9 @@ const starter = `# Omega settings. API tokens are NOT stored here; add them with
 #   omega auth add digitalocean <name>
 # Also supported: cloudflare, bunny, postmark, postshiba.
 
+# Your GitHub organizations, for example: [acme, acme-labs]
 github:
-  orgs: [thrivedesk, converslabs, themexpert]
+  orgs: []
 
 # Servers from providers without an API client, for example:
 #   - name: legacy-db

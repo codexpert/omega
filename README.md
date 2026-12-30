@@ -15,35 +15,48 @@ Nothing is installed on your servers. Omega uses your own `ssh`, your `gh` login
 
 ## Contents
 
-[Install](#install) · [The omega command](#the-omega-command) · [First run](#first-run) · [Screens](#screens) · [Commands](#commands) · [Accounts](#accounts) · [Server logins and overrides](#server-logins-and-overrides) · [Settings](#settings) · [Keys](#keys) · [Safety](#safety) · [Problems](#problems) · [Development](#development)
+[Install](#install) · [First run](#first-run) · [Screens](#screens) · [Commands](#commands) · [Accounts](#accounts) · [Server logins and overrides](#server-logins-and-overrides) · [Settings](#settings) · [Keys](#keys) · [Safety](#safety) · [Problems](#problems) · [Development](#development)
 
 ## Install
 
-You need Go 1.27 or newer, `ssh`, and the [GitHub CLI](https://cli.github.com) logged in with `gh auth login`. Omega is built and tested on macOS.
+On macOS or Linux:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/codexpert/omega/main/install.sh | sh
+```
+
+This downloads one ready-made program, checks it, and puts it in `~/.local/bin`. You do not need Go or the source. If `omega` is not found afterwards, run the line the installer prints and open a new terminal. To install somewhere else, put `OMEGA_BIN=/some/folder` before `sh`.
+
+You also need `ssh`, and for the GitHub tab the [GitHub CLI](https://cli.github.com), logged in with `gh auth login`. Omega is developed on macOS. On Linux, tokens are kept in the desktop's keyring; on a machine without one, use [environment variables](#several-accounts-with-one-provider).
+
+### Update
+
+```sh
+omega update
+```
+
+This downloads the newest version and replaces the program. The old version stays if the new one does not start. `omega update --check` only looks. The app also checks when it starts and every hour, and shows a line in Overview when there is something new.
+
+To remove Omega, delete `~/.local/bin/omega` and `~/.omega`. Run `omega auth remove <name>` for each account first, so its token leaves the keychain.
+
+### From source
+
+With Go 1.27 or newer:
 
 ```sh
 git clone https://github.com/codexpert/omega.git
 cd omega
 go build -o bin/omega ./cmd/omega
-./bin/omega
 ```
 
-To update: `git pull`, then run the `go build` line again.
-
-## The omega command
-
-To type `omega` from any folder, add an alias. For zsh, the macOS default, run this once from the project folder:
+To type `omega` from any folder, add an alias. For zsh, the macOS default, run this once from the project folder (for bash, use `~/.bashrc`):
 
 ```sh
 echo "alias omega='$PWD/bin/omega'" >> ~/.zshrc
 source ~/.zshrc
 ```
 
-For bash, use `~/.bashrc` instead of `~/.zshrc`.
-
-If you would rather not use an alias, `go install ./cmd/omega` puts the program in `~/go/bin`. That folder must be in your `PATH`, and you run `go install` again after each update.
-
-The rest of this page assumes `omega` works.
+Here `omega update` gets the newest `main` from GitHub, lists what is new and rebuilds. If the folder has uncommitted changes or is on another branch, Omega leaves it alone and tells you why.
 
 ## First run
 
@@ -118,6 +131,8 @@ When 20 or more items of one kind have a problem, such as customers' unverified 
 | `omega doctor --ssh` | Same, and logs in to every server |
 | `omega servers` | Prints all servers |
 | `omega servers --json` | Same, as JSON for scripts |
+| `omega update` | Installs the newest version |
+| `omega update --check` | Only says whether there is a new version |
 | `omega config` | Prints the path of the config file |
 | `omega version` | Prints the version |
 | `omega help` | Prints this list |
@@ -294,4 +309,10 @@ OMEGA_LIVE_POSTMARK=<account> go test ./internal/tui                  # reads a 
 
 Reading from Hetzner, Cloudflare, Postmark and GitHub is tested with real accounts; actions on them are tested against simulated replies. DigitalOcean, Bunny and PostShiba are tested only against simulated replies so far.
 
+**Releases.** Every push to `main` that changes more than documentation is tested and published as a release by `.github/workflows/release.yml`. `scripts/build.sh <version> <folder>` builds the same files locally.
+
 **Adding a provider.** Servers: implement `infra.Provider`. Anything else: implement `services.Service`, and `services.Paneler` for a page with several views (see `internal/services/cloudflare/panes.go`). Then add it to `internal/app/app.go`, `config.AccountTypes` and the guide in `internal/cli/auth.go`.
+
+## License
+
+[MIT](LICENSE)

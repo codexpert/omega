@@ -11,7 +11,7 @@ func TestStarterAndAccounts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(c.GitHub.Orgs) != 3 || c.ReadOnly || c.SSH.User != "root" {
+	if len(c.GitHub.Orgs) != 0 || c.ReadOnly || c.SSH.User != "root" {
 		t.Errorf("starter config: %+v", c)
 	}
 	for _, a := range []Account{{Name: "main", Type: "hetzner"}, {Name: "do", Type: "digitalocean", SSHUser: "deploy"}, {Name: "main", Type: "hetzner"}} {
