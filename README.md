@@ -4,12 +4,12 @@ Omega is a command center for your terminal. It puts servers, GitHub, DNS, CDN a
 
 - **Servers:** CPU, memory, disk, network, failed services, live logs, SSH, commands on several servers at once, service and container restarts, reboots.
 - **GitHub:** pull requests and issues across your organizations. Approve, merge, comment, close.
-- **Services:** Cloudflare traffic, DNS, security events and certificates; Postmark sending, bounces and message delivery; Bunny and PostShiba health.
+- **Services:** Cloudflare traffic, DNS, security events and certificates; Postmark and PostShiba sending, failures and message delivery; Bunny health.
 - **Activity:** a log of every action you took from Omega.
 
 Nothing is installed on your servers. Omega uses your own `ssh`, your `gh` login and API tokens kept in the system keychain.
 
-![Overview: everything that needs attention](docs/screenshots/overview.png)
+![Overview: graphs of servers, traffic, email and GitHub, and what needs attention](docs/screenshots/overview.png)
 
 *All screenshots use made-up data.*
 
@@ -70,6 +70,10 @@ Set your GitHub organizations under `github: orgs:` in the config file (`omega c
 
 ## Screens
 
+### Overview
+
+The first screen (above) shows the last hour of average CPU, 24 hours of web traffic with failures in red, 7 days of email, and recently opened pull requests and issues. Below them is everything that needs attention; `Enter` opens it. A wide window also lists the servers closest to a limit, and a small one shows the numbers without graphs.
+
 ### Servers
 
 ![Server list](docs/screenshots/servers.png)
@@ -111,6 +115,10 @@ Every mail server with its last 7 days. Sending domains are listed below them.
 - **Settings:** tracking, streams and webhooks.
 
 ![Sending statistics of one server](docs/screenshots/postmark-sending.png)
+
+### PostShiba
+
+The team and each cluster open with the same kind of views: **Sending** (24 hours, 7 or 30 days, with why mail failed or was retried), **Messages**, **Failures** and **Settings**. The team also has **Suppressed**. `Enter` on a message shows its full history. PostShiba gives no subjects, so none are shown.
 
 When 20 or more items of one kind have a problem, such as customers' unverified domains, Overview shows them as one line. `Enter` lists them.
 
@@ -304,10 +312,11 @@ OMEGA_DOCKER=1 go test ./internal/tui ./internal/inspect ./test/vps   # throwawa
 OMEGA_LIVE=1 go test ./internal/tui ./internal/github                 # reads GitHub, changes nothing
 OMEGA_LIVE_CLOUDFLARE=<account> go test ./internal/tui                # reads a saved Cloudflare account
 OMEGA_LIVE_POSTMARK=<account> go test ./internal/tui                  # reads a saved Postmark account
+OMEGA_LIVE_POSTSHIBA=<account> go test ./internal/tui                 # reads a saved PostShiba account
 ./docs/screenshots.sh                                                 # redraws the screenshots (macOS)
 ```
 
-Reading from Hetzner, Cloudflare, Postmark and GitHub is tested with real accounts; actions on them are tested against simulated replies. DigitalOcean, Bunny and PostShiba are tested only against simulated replies so far.
+Reading from Hetzner, Cloudflare, Postmark, PostShiba and GitHub is tested with real accounts; actions on them are tested against simulated replies. DigitalOcean and Bunny are tested only against simulated replies so far.
 
 **Releases.** Every push to `main` that changes more than documentation is tested and published as a release by `.github/workflows/release.yml`. `scripts/build.sh <version> <folder>` builds the same files locally.
 

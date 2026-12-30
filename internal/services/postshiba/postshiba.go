@@ -8,10 +8,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
-	"time"
+	"sync"
 	"unicode"
 
 	"github.com/codexpert/omega/internal/httpx"
@@ -24,7 +23,6 @@ const (
 	typeCluster = "cluster"
 
 	dashboard = "https://app.postshiba.com"
-	window    = 7 * 24 * time.Hour
 )
 
 var errNoAccess = errors.New(`PostShiba key can't read anything; create one with "Support" or "Full access" (not "Send only")`)
@@ -34,6 +32,7 @@ type Client struct {
 	account string
 	team    string // empty means discover it, which needs a Full access key
 	api     *httpx.Client
+	past    memory
 }
 
 var _ services.Service = (*Client)(nil)
@@ -113,17 +112,6 @@ type status struct {
 	} `json:"held_tenants"`
 }
 
-type analytics struct {
-	Totals struct {
-		Processed   int `json:"processed"`
-		Delivered   int `json:"delivered"`
-		Deferred    int `json:"deferred"`
-		Bounce      int `json:"bounce"`
-		Spamreport  int `json:"spamreport"`
-		Unsubscribe int `json:"unsubscribe"`
-	} `json:"totals"`
-}
-
 type domain struct {
 	ID               string `json:"id"`
 	Name             string `json:"name"`
@@ -172,19 +160,6 @@ type cluster struct {
 	} `json:"refused_sends"`
 }
 
-type event struct {
-	Type        string    `json:"event_type"`
-	Recipient   string    `json:"recipient"`
-	Class       string    `json:"bounce_classification"`
-	Reason      string    `json:"bounce_reason"`
-	Explanation string    `json:"explanation"`
-	At          time.Time `json:"occurred_at"`
-	Payload     struct {
-		Subject string `json:"subject"`
-		Reason  string `json:"reason"`
-	} `json:"payload"`
-}
-
 // List returns the team, then its sending domains and clusters. Sections the
 // key's access level excludes are left out.
 func (c *Client) List(ctx context.Context) ([]services.Item, error) {
@@ -193,32 +168,35 @@ func (c *Client) List(ctx context.Context) ([]services.Item, error) {
 		return nil, err
 	}
 
-	var an *analytics
-	since := url.QueryEscape(time.Now().Add(-window).UTC().Format(time.RFC3339))
-	if err := c.get(ctx, teamPath(t.ID, "/analytics?since="+since), &an); err != nil && !forbidden(err) {
-		return nil, err
-	}
-	var domains []domain
-	if err := c.get(ctx, teamPath(t.ID, "/sending_domains"), &domains); err != nil && !forbidden(err) {
-		return nil, err
-	}
-	var clusters []cluster
-	if err := c.get(ctx, teamPath(t.ID, "/clusters"), &clusters); err != nil && !forbidden(err) {
-		return nil, err
+	var (
+		days             buckets
+		domains          []domain
+		clusters         []cluster
+		aerr, derr, cerr error
+		wg               sync.WaitGroup
+	)
+	wg.Go(func() { days, aerr = c.analytics(ctx, t.ID, services.Week) })
+	wg.Go(func() { derr = c.get(ctx, teamPath(t.ID, "/sending_domains"), &domains) })
+	wg.Go(func() { cerr = c.get(ctx, teamPath(t.ID, "/clusters"), &clusters) })
+	wg.Wait()
+	for _, err := range []error{aerr, derr, cerr} {
+		if err != nil && !forbidden(err) {
+			return nil, err
+		}
 	}
 
 	var items []services.Item
-	if st != nil || an != nil {
-		items = append(items, c.teamItem(t, st, an))
+	if st != nil || days != nil {
+		items = append(items, c.teamItem(t, st, days))
 	}
 	for _, d := range domains {
 		items = append(items, c.domainItem(d))
 	}
 	for _, cl := range clusters {
-		items = append(items, c.clusterItem(cl))
+		items = append(items, c.clusterItem(cl, days))
 	}
 	// A readable but empty list decodes to non-nil, so nil means unreadable.
-	if st == nil && an == nil && domains == nil && clusters == nil {
+	if st == nil && days == nil && domains == nil && clusters == nil {
 		return nil, errNoAccess
 	}
 	return items, nil
@@ -290,7 +268,23 @@ func (c *Client) item(id, typ, name string) services.Item {
 	}
 }
 
-func (c *Client) teamItem(t team, st *status, an *analytics) services.Item {
+func (n counts) summary() string {
+	return fmt.Sprintf("7d: %d sent, %s bounced, %s complaints",
+		n.Processed, percent(n.Bounce, n.Processed), percent(n.Spamreport, n.Delivered))
+}
+
+// health follows common mailbox-provider limits: 5% bounces, 0.3% complaints.
+func (n counts) health() services.Health {
+	switch {
+	case n.Bounce*100 >= n.Processed*5 && n.Bounce > 0, n.Spamreport*1000 >= n.Delivered*3 && n.Spamreport > 0:
+		return services.Bad
+	case n.Bounce*100 >= n.Processed*2 && n.Bounce > 0, n.Spamreport*1000 >= n.Delivered && n.Spamreport > 0:
+		return services.Warn
+	}
+	return services.OK
+}
+
+func (c *Client) teamItem(t team, st *status, days buckets) services.Item {
 	it := c.item(t.ID, typeTeam, t.Name)
 	var summary []string
 	fact := func(label, value string) {
@@ -319,23 +313,20 @@ func (c *Client) teamItem(t team, st *status, an *analytics) services.Item {
 			fact("Held tenant", h.Slug)
 		}
 	}
-	if an != nil {
-		n := an.Totals
+	if days != nil {
+		n := days.sum("")
+		it.Mail = &services.Mail{Sent: int64(n.Processed), Bounced: int64(n.Bounce), Spam: int64(n.Spamreport)}
+		for _, d := range days {
+			it.Mail.Days = append(it.Mail.Days, int64(d.total.Processed))
+		}
 		fact("Processed (7d)", strconv.Itoa(n.Processed))
 		fact("Delivered (7d)", fmt.Sprintf("%d (%s)", n.Delivered, percent(n.Delivered, n.Processed)))
 		fact("Deferred (7d)", strconv.Itoa(n.Deferred))
 		fact("Bounced (7d)", fmt.Sprintf("%d (%s)", n.Bounce, percent(n.Bounce, n.Processed)))
 		fact("Complaints (7d)", fmt.Sprintf("%d (%s)", n.Spamreport, percent(n.Spamreport, n.Delivered)))
 		fact("Unsubscribes (7d)", strconv.Itoa(n.Unsubscribe))
-		summary = append(summary, fmt.Sprintf("7d: %d sent, %s bounced, %s complaints",
-			n.Processed, percent(n.Bounce, n.Processed), percent(n.Spamreport, n.Delivered)))
-		// Common mailbox-provider limits: 5% bounces, 0.3% complaints.
-		switch {
-		case n.Bounce*100 >= n.Processed*5 && n.Bounce > 0, n.Spamreport*1000 >= n.Delivered*3 && n.Spamreport > 0:
-			it.Health = services.Bad
-		case n.Bounce*100 >= n.Processed*2 && n.Bounce > 0, n.Spamreport*1000 >= n.Delivered && n.Spamreport > 0:
-			it.Health = worse(it.Health, services.Warn)
-		}
+		summary = append(summary, n.summary())
+		it.Health = worse(it.Health, n.health())
 	}
 	it.Summary = strings.Join(summary, ", ")
 	return it
@@ -366,7 +357,7 @@ func (c *Client) domainItem(d domain) services.Item {
 	return it
 }
 
-func (c *Client) clusterItem(cl cluster) services.Item {
+func (c *Client) clusterItem(cl cluster, days buckets) services.Item {
 	it := c.item(cl.ID, typeCluster, cl.Name)
 	switch {
 	case cl.Status == "suspended" || cl.DesiredStatus == "suspended":
@@ -379,6 +370,11 @@ func (c *Client) clusterItem(cl cluster) services.Item {
 		ready = "not ready to send"
 	}
 	it.Summary = clean(fmt.Sprintf("%s, %s, %s", cl.Status, cl.Classification, ready))
+	// No Mail here: the team's already counts it.
+	if n := days.sum(it.Name); n != (counts{}) {
+		it.Summary += ", " + n.summary()
+		it.Health = worse(it.Health, n.health())
+	}
 	it.Facts = []services.Fact{
 		{Label: "Region", Value: clean(cl.Region)},
 	}
@@ -389,7 +385,8 @@ func (c *Client) clusterItem(cl cluster) services.Item {
 func (c *Client) Open(ctx context.Context, it services.Item) ([]services.Fact, error) {
 	switch it.Type {
 	case typeTeam:
-		return c.openTeam(ctx, it.ID)
+		out, err := c.settings(ctx, it.ID)
+		return out.Facts, err
 	case typeDomain:
 		var d domain
 		if err := c.get(ctx, "/sending_domains/"+url.PathEscape(it.ID), &d); err != nil {
@@ -404,77 +401,6 @@ func (c *Client) Open(ctx context.Context, it services.Item) ([]services.Fact, e
 		return clusterFacts(cl), nil
 	}
 	return nil, fmt.Errorf("unknown PostShiba item type %q", it.Type)
-}
-
-func (c *Client) openTeam(ctx context.Context, id string) ([]services.Fact, error) {
-	const perType = 10
-	since := url.QueryEscape(time.Now().Add(-window).UTC().Format(time.RFC3339))
-	var events []event
-	full := false
-	for _, typ := range []string{"bounce", "dropped", "spamreport"} {
-		var page []event
-		path := fmt.Sprintf("/message_events?event_type=%s&since=%s&limit=%d", typ, since, perType)
-		if err := c.get(ctx, teamPath(id, path), &page); err != nil {
-			return nil, err
-		}
-		events = append(events, page...)
-		if len(page) == perType {
-			full = true
-		}
-	}
-	slices.SortStableFunc(events, func(a, b event) int { return b.At.Compare(a.At) })
-
-	count, err := c.countSuppressions(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	facts := []services.Fact{{Label: "Suppressed addresses", Value: count}}
-	if len(events) == 0 {
-		return append(facts, services.Fact{Label: "Failures (7d)", Value: "none"}), nil
-	}
-	if full {
-		facts = append(facts, services.Fact{Label: "Failures (7d)", Value: fmt.Sprintf("the latest %d of each kind; there may be more", perType)})
-	}
-	for _, e := range events {
-		parts := []string{e.Recipient}
-		if e.Payload.Subject != "" {
-			parts = append(parts, strconv.Quote(clean(e.Payload.Subject)))
-		}
-		for _, why := range []string{e.Explanation, e.Reason, e.Payload.Reason, e.Class} {
-			if why != "" {
-				parts = append(parts, why)
-				break
-			}
-		}
-		facts = append(facts, services.Fact{
-			Label: clean(e.Type) + " " + e.At.UTC().Format("Jan 2 15:04"),
-			Value: clean(strings.Join(parts, " - ")),
-		})
-	}
-	return facts, nil
-}
-
-func (c *Client) countSuppressions(ctx context.Context, id string) (string, error) {
-	const limit, maxPages = 1000, 50
-	total, after := 0, ""
-	for range maxPages {
-		var page []struct {
-			ID string `json:"id"`
-		}
-		path := "/suppressions?limit=" + strconv.Itoa(limit)
-		if after != "" {
-			path += "&after=" + url.QueryEscape(after)
-		}
-		if err := c.get(ctx, teamPath(id, path), &page); err != nil {
-			return "", err
-		}
-		total += len(page)
-		if len(page) < limit {
-			return strconv.Itoa(total), nil
-		}
-		after = page[len(page)-1].ID
-	}
-	return strconv.Itoa(total) + "+", nil
 }
 
 func domainFacts(d domain) []services.Fact {

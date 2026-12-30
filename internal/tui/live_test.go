@@ -63,7 +63,7 @@ func TestCloudflareLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	x := start(t, 160, 45, "OMEGA_HOME="+h)
-	x.wait("requests in 24h", 60*time.Second)
+	x.wait("% cached", 60*time.Second)
 	shot(x, "cf-overview")
 	x.keys("4oo")
 	x.wait("sorted by failures", 3*time.Second)
@@ -104,7 +104,7 @@ func TestPostmarkLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	x := start(t, 160, 45, "OMEGA_HOME="+h)
-	x.wait("emails in 7 days", 60*time.Second)
+	x.wait("% bounced", 60*time.Second)
 	shot(x, "pm-overview")
 	x.keys("4o")
 	x.wait("sorted by volume", 3*time.Second)
@@ -125,6 +125,43 @@ func TestPostmarkLive(t *testing.T) {
 			x.wait("Message ID", 5*time.Second)
 			time.Sleep(3 * time.Second)
 			shot(x, "pm-message")
+			x.keys(esc)
+			time.Sleep(200 * time.Millisecond)
+		}
+	}
+}
+
+// TestPostshibaLive is the same for OMEGA_LIVE_POSTSHIBA. It opens the team.
+func TestPostshibaLive(t *testing.T) {
+	name := os.Getenv("OMEGA_LIVE_POSTSHIBA")
+	if name == "" {
+		t.Skip("set OMEGA_LIVE_POSTSHIBA to an account name")
+	}
+	h := home(t, "github: {orgs: []}\nssh: {import_config: false}\nread_only: true\n")
+	if err := os.WriteFile(filepath.Join(h, "accounts.yaml"), []byte("- {name: "+name+", type: postshiba}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	x := start(t, 160, 45, "OMEGA_HOME="+h)
+	x.wait("% bounced", 60*time.Second)
+	shot(x, "ps-overview")
+	x.keys("4o")
+	x.wait("sorted by volume", 3*time.Second)
+	shot(x, "ps-list")
+	x.keys(enter)
+	x.wait("Why mail was retried", 60*time.Second)
+	shot(x, "ps-sending")
+	x.keys("t")
+	x.wait("last 30 days", 3*time.Second)
+	x.wait("Why mail was retried", 60*time.Second)
+	shot(x, "ps-month")
+	for _, p := range []struct{ head, name string }{{"DETAILS", "ps-messages"}, {"REASON", "ps-failures"}, {"ADDRESS", "ps-suppressed"}, {"Message storage", "ps-settings"}} {
+		x.keys("\t")
+		x.wait(p.head, 60*time.Second)
+		shot(x, p.name)
+		if p.name == "ps-failures" {
+			x.keys(enter)
+			x.wait("Message ID", 5*time.Second)
+			shot(x, "ps-message")
 			x.keys(esc)
 			time.Sleep(200 * time.Millisecond)
 		}

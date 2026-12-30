@@ -5,7 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -16,7 +16,8 @@ import (
 // Fixtures follow the documented example responses.
 const (
 	statusJSON    = `{"suspended":false,"kyc_status":"approved","clusters_at_cap":[{"id":"NmQpXr","name":"outbound","hourly_remaining":0,"daily_remaining":12,"queued":15}],"held_tenants":[]}`
-	analyticsJSON = `{"dimension":"mx_provider","totals":{"processed":10,"delivered":8,"deferred":1,"bounce":1,"spamreport":0,"unsubscribe":0},"rows":[]}`
+	analyticsJSON = `{"dimension":"mx_provider","totals":{"processed":10,"delivered":8,"deferred":1,"bounce":1,"spamreport":0,"unsubscribe":0},"rows":[{"key":7,"label":"edge","processed":10,"delivered":8,"deferred":1,"bounce":1,"spamreport":0,"unsubscribe":0}]}`
+	quietJSON     = `{"dimension":"cluster_id","totals":{"processed":0},"rows":[]}`
 	domainJSON    = `{"id":"HsVtYk","name":"mail.example.com","tenant":"default","dkim_status":"verified","return_path_status":"pending","dmarc_status":"pending","sending_allowed":false,"dkim_selector":"ps1","dkim_manual":false,"dkim_cname_host":"ps1._domainkey.mail.example.com","dkim_cname_target":"HsVtYk.customers.capsule.test","dmarc_host":"_dmarc.mail.example.com","dmarc_record":"v=DMARC1; p=none;","return_path_host":"rp.mail.example.com","return_path_target":"rp.capsule.test","last_verification_error":null,"suspended":false,"suspended_reason":null}`
 	clusterJSON   = `{"id":"NmQpXr","name":"edge","status":"active","desired_status":"active","classification":"transactional","plan":"nano","emails_per_hour":100,"emails_per_day":600,"sending_ready":true,"smtp_endpoint":"smtp.capsule.test:587","sending_ips":[{"address":"203.0.113.2","status":"active","egress_down_since":null}],"refused_sends":[]}`
 	forbid        = `{"error":"forbidden"}`
@@ -62,8 +63,12 @@ func full(w http.ResponseWriter, r *http.Request) {
 		reply(w, 404, `{"error":"team_mismatch"}`)
 	case "/teams/KjkAJW/status":
 		reply(w, 200, statusJSON)
-	case "/teams/KjkAJW/analytics":
-		reply(w, 200, analyticsJSON)
+	case "/teams/KjkAJW/analytics": // all of it happened today
+		if r.URL.Query().Has("until") {
+			reply(w, 200, quietJSON)
+		} else {
+			reply(w, 200, analyticsJSON)
+		}
 	case "/teams/KjkAJW/sending_domains":
 		reply(w, 200, "["+domainJSON+"]")
 	case "/teams/KjkAJW/clusters":
@@ -108,8 +113,11 @@ func TestListFullAccess(t *testing.T) {
 	if d.Type != "sending domain" || d.Health != services.Bad || !strings.Contains(d.Summary, "return-path pending") {
 		t.Errorf("domain = %+v", d)
 	}
-	if cl.Type != "cluster" || cl.Health != services.OK {
+	if cl.Type != "cluster" || cl.Health != services.Bad || !strings.Contains(cl.Summary, "10 sent, 10.00% bounced") || cl.Mail != nil {
 		t.Errorf("cluster = %+v", cl)
+	}
+	if m := tm.Mail; m == nil || m.Sent != 10 || m.Bounced != 1 || !slices.Equal(m.Days, []int64{0, 0, 0, 0, 0, 0, 10}) {
+		t.Errorf("mail = %+v", m)
 	}
 
 	for _, it := range items[1:] {
@@ -168,48 +176,6 @@ func TestListErrors(t *testing.T) {
 				t.Fatalf("err = %v", err)
 			}
 		})
-	}
-}
-
-func TestOpenTeam(t *testing.T) {
-	c, _ := serve(t, "KjkAJW:secret", func(w http.ResponseWriter, r *http.Request) {
-		q := r.URL.Query()
-		switch r.URL.Path {
-		case "/teams/KjkAJW/message_events":
-			if q.Get("since") == "" {
-				t.Error("no since")
-			}
-			switch q.Get("event_type") {
-			case "bounce":
-				reply(w, 200, `[{"id":"a","event_type":"bounce","recipient":"x\u0007@example.com","explanation":"Mailbox does not exist","occurred_at":"2026-12-20T00:00:00Z"}]`)
-			case "spamreport":
-				reply(w, 200, `[{"id":"b","event_type":"spamreport","recipient":"y@example.com","occurred_at":"2026-12-21T00:00:00Z","payload":{"subject":"Hi\u001b]0;x\u0007\u202e"}}]`)
-			default:
-				reply(w, 200, `[]`)
-			}
-		case "/teams/KjkAJW/suppressions":
-			n := 1000
-			if q.Get("after") == "s999" {
-				n = 3
-			}
-			rows := make([]string, n)
-			for i := range rows {
-				rows[i] = `{"id":"s` + strconv.Itoa(i) + `"}`
-			}
-			reply(w, 200, "["+strings.Join(rows, ",")+"]")
-		default:
-			t.Errorf("unexpected %s", r.URL.Path)
-		}
-	})
-	facts, err := c.Open(context.Background(), services.Item{ID: "KjkAJW", Type: "team"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := "Suppressed addresses=1003\n" +
-		"spamreport Dec 21 00:00=y@example.com - \"Hi]0;x\"\n" +
-		"bounce Dec 20 00:00=x@example.com - Mailbox does not exist\n"
-	if got := values(facts); got != want {
-		t.Errorf("got:\n%q\nwant:\n%q", got, want)
 	}
 }
 
