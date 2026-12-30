@@ -30,6 +30,14 @@ type Item struct {
 	Owner   string `json:",omitempty"` // the provider's own account, when one token covers several
 	// Traffic is the last 24 hours; nil when the provider has none to show.
 	Traffic *Traffic `json:",omitempty"`
+	// Mail is the last 7 days of a mail server.
+	Mail *Mail `json:",omitempty"`
+}
+
+// Mail sums up sent email. Days has one entry per day, oldest first.
+type Mail struct {
+	Sent, Bounced, Spam int64
+	Days                []int64
 }
 
 // Traffic sums up web requests. Hours has one entry per hour, oldest first.
@@ -64,7 +72,13 @@ type Paneler interface {
 
 type Pane struct {
 	ID, Title string
-	Ranged    bool // the user can choose the time range
+	Ranges    []Range // time ranges to choose from, the first is the default
+	Manual    bool    // too big to reload on its own; the user presses r
+}
+
+// RowOpener is a Paneler that can fetch more about one row of a table.
+type RowOpener interface {
+	OpenRow(ctx context.Context, it Item, pane string, r Row) ([]Fact, error)
 }
 
 type Range int
@@ -83,9 +97,11 @@ type Content struct {
 	Notes []string // problems and caveats
 	Stats []Fact   // headline numbers
 	Chart []Point
-	Tops  []Top
-	Facts []Fact
-	List  *Table
+	// BadLabel names the chart's failures in up to 6 characters, "5xx" if empty.
+	BadLabel string
+	Tops     []Top
+	Facts    []Fact
+	List     *Table
 }
 
 // Point is one bar of the chart.
@@ -118,6 +134,7 @@ type Column struct {
 }
 
 type Row struct {
+	ID    string // the provider's own, "" if it has none
 	Cells []string
 	IP    string // when it is one of the user's servers, the page links to it
 	Copy  string

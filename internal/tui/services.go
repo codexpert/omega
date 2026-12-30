@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -18,10 +19,44 @@ import (
 
 func sortItems(l []services.Item) {
 	rank := map[services.Health]int{services.Bad: 0, services.Warn: 1, services.OK: 2}
+	many := crowds(l)
 	slices.SortStableFunc(l, func(a, b services.Item) int {
-		return cmp.Or(cmp.Compare(rank[a.Health], rank[b.Health]), cmp.Compare(a.Kind, b.Kind),
+		return cmp.Or(cmp.Compare(btoi(many[crowdOf(a)] > 0), btoi(many[crowdOf(b)] > 0)), cmp.Compare(rank[a.Health], rank[b.Health]), cmp.Compare(a.Kind, b.Kind),
 			cmp.Compare(a.Type, b.Type), cmp.Compare(a.Name, b.Name))
 	})
+}
+
+// A crowd is a kind of item in one account with so many problems that listing
+// each one would bury everything else, such as customers' unverified domains.
+type crowd struct{ account, kind, typ string }
+
+func crowdOf(it services.Item) crowd { return crowd{it.Account, it.Kind, it.Type} }
+
+const crowdSize = 20
+
+// crowds counts the problems in each crowd.
+func crowds(l []services.Item) map[crowd]int {
+	n := map[crowd]int{}
+	for _, it := range l {
+		n[crowdOf(it)] += btoi(it.Health != services.OK)
+	}
+	maps.DeleteFunc(n, func(_ crowd, n int) bool { return n < crowdSize })
+	return n
+}
+
+// openCrowd shows a crowd's problems in the Services tab.
+func (a *App) openCrowd(c crowd) tea.Cmd {
+	for i, t := range a.tabs {
+		if v, ok := t.(*servicesTab); ok {
+			for len(a.stack) > 0 {
+				a.pop()
+			}
+			a.tab, v.kind, v.sort = i, c.kind, 0
+			v.l.clear()
+			v.l.input.SetValue(c.account + " " + c.typ + " problem")
+		}
+	}
+	return nil
 }
 
 func (a *App) service(it services.Item) services.Service {
@@ -50,7 +85,9 @@ func healthDot(h services.Health) string {
 // openItem opens an item as panes when its provider has them.
 func (a *App) openItem(it services.Item) tea.Cmd {
 	if s, ok := a.service(it).(services.Paneler); ok {
-		return push(newPanes(it, s.Panes(it)))
+		if l := s.Panes(it); len(l) > 0 {
+			return push(newPanes(it, l))
+		}
 	}
 	return push(newItem(it))
 }
@@ -62,7 +99,7 @@ type servicesTab struct {
 	sort int
 }
 
-var itemSorts = []string{"problems first", "requests", "5xx errors", "name"}
+var itemSorts = []string{"problems first", "volume", "failures", "name"}
 
 func newServices() *servicesTab                { return &servicesTab{l: newList()} }
 func (v *servicesTab) title() string           { return "Services" }
@@ -87,25 +124,32 @@ func (a *App) kinds() []string {
 
 func (v *servicesTab) rows(a *App) (out []services.Item) {
 	for _, it := range a.items {
+		state := string(it.Health)
+		if it.Health != services.OK {
+			state += " problem"
+		}
 		if (v.kind == "" || v.kind == it.Kind) &&
-			v.l.match(strings.Join([]string{it.Account, it.Kind, it.Type, it.Name, it.Owner, it.Summary, string(it.Health)}, " ")) {
+			v.l.match(strings.Join([]string{it.Account, it.Kind, it.Type, it.Name, it.Owner, it.Summary, state}, " ")) {
 			out = append(out, it)
 		}
 	}
-	num := func(it services.Item) (requests, errors int64) {
-		if it.Traffic == nil {
-			return -1, -1
+	num := func(it services.Item) (volume, failures int64) {
+		switch {
+		case it.Traffic != nil:
+			return it.Traffic.Requests, it.Traffic.Errors
+		case it.Mail != nil:
+			return it.Mail.Sent, it.Mail.Bounced
 		}
-		return it.Traffic.Requests, it.Traffic.Errors
+		return -1, -1
 	}
 	slices.SortStableFunc(out, func(x, y services.Item) int {
-		xr, xe := num(x)
-		yr, ye := num(y)
+		xv, xf := num(x)
+		yv, yf := num(y)
 		switch itemSorts[v.sort] {
-		case "requests":
-			return cmp.Compare(yr, xr)
-		case "5xx errors":
-			return cmp.Compare(ye, xe)
+		case "volume":
+			return cmp.Compare(yv, xv)
+		case "failures":
+			return cmp.Compare(yf, xf)
 		case "name":
 			return cmp.Compare(x.Name, y.Name)
 		}
@@ -204,15 +248,19 @@ func (v *servicesTab) view(a *App, w, h int) string {
 	for _, e := range a.itemErrs {
 		out = append(out, " "+red.Render(e))
 	}
-	traffic, owners := false, map[string]bool{}
+	traffic, mail, owners := false, false, map[string]bool{}
 	for _, it := range rows {
-		traffic = traffic || it.Traffic != nil
+		traffic = traffic || v.kind != "" && it.Traffic != nil
+		mail = mail || v.kind != "" && it.Mail != nil
 		owners[it.Owner] = true
 	}
 	name := min(34, w/4)
 	head := "   " + cell("NAME", name) + " "
 	if traffic {
 		head += right("REQUESTS", 9) + "  " + cell("LAST 24 HOURS", 24) + " " + right("CACHED", 7) + right("DATA", 8) + right("5XX", 8) + right("THREATS", 9) + "  "
+	}
+	if mail {
+		head += right("SENT 7D", 8) + "  " + cell("DAILY", 7) + right("BOUNCED", 9) + right("SPAM", 6) + "  "
 	}
 	owner := btoi(len(owners) > 1 && w >= 120) * 18
 	if owner > 0 {
@@ -229,10 +277,16 @@ func (v *servicesTab) view(a *App, w, h int) string {
 		if traffic {
 			s += trafficCells(it.Traffic) + "  "
 		}
+		if mail {
+			s += mailCells(it.Mail) + "  "
+		}
 		if owner > 0 {
 			s += dim.Render(cell(clean(it.Owner), owner)) + " "
 		}
 		sum := clean(it.Summary)
+		if t := it.Traffic; t != nil && !traffic {
+			sum = short(t.Requests) + " requests in 24h, " + sum
+		}
 		if it.Kind != "cloudflare" || v.kind == "" { // Cloudflare has only zones
 			sum = dim.Render(clean(it.Type)+"  ") + sum
 		}
@@ -246,18 +300,6 @@ func trafficCells(t *services.Traffic) string {
 	if t == nil {
 		return right("-", 9) + "  " + strings.Repeat(" ", 24) + " " + right("-", 7) + right("-", 8) + right("-", 8) + right("-", 9)
 	}
-	top := int64(1)
-	for _, n := range t.Hours {
-		top = max(top, n)
-	}
-	var b strings.Builder
-	for _, n := range t.Hours[max(0, len(t.Hours)-24):] {
-		if n == 0 {
-			b.WriteByte(' ')
-			continue
-		}
-		b.WriteRune(bars[min(7, int(n*8/top))])
-	}
 	cached := "-"
 	if t.Requests > 0 {
 		cached = fmt.Sprintf("%.0f%%", 100*float64(t.Cached)/float64(t.Requests))
@@ -269,7 +311,36 @@ func trafficCells(t *services.Traffic) string {
 	case t.Errors*100 >= t.Requests:
 		bad = red.Render(bad)
 	}
-	return right(short(t.Requests), 9) + "  " + cyan.Render(cell(b.String(), 24)) + " " + right(cached, 7) + right(size(float64(t.Bytes)), 8) + bad + right(short(t.Threats), 9)
+	return right(short(t.Requests), 9) + "  " + cyan.Render(cell(trend(t.Hours), 24)) + " " + right(cached, 7) + right(size(float64(t.Bytes)), 8) + bad + right(short(t.Threats), 9)
+}
+
+// trend draws counts relative to the highest one.
+func trend(l []int64) string {
+	top := int64(1)
+	for _, n := range l {
+		top = max(top, n)
+	}
+	var b strings.Builder
+	for _, n := range l {
+		if n == 0 {
+			b.WriteByte(' ')
+			continue
+		}
+		b.WriteRune(bars[min(7, int(n*8/top))])
+	}
+	return b.String()
+}
+
+// mailCells fills the mail columns of the list.
+func mailCells(m *services.Mail) string {
+	if m == nil {
+		return strings.Repeat(" ", 32)
+	}
+	bounced := "-"
+	if m.Sent > 0 {
+		bounced = fmt.Sprintf("%.1f%%", 100*float64(m.Bounced)/float64(m.Sent))
+	}
+	return right(short(m.Sent), 8) + "  " + cyan.Render(cell(trend(m.Days), 7)) + right(bounced, 9) + right(short(m.Spam), 6)
 }
 
 // short writes a count in at most 5 characters: 950, 12.3k, 4.5M.

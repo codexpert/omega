@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/codexpert/omega/internal/services"
 )
@@ -58,16 +60,38 @@ func serve(t *testing.T, override func(w http.ResponseWriter, r *http.Request) b
 		case "/domains/36735", "/domains/36735/verifyDkim", "/domains/36735/verifyReturnPath":
 			fmt.Fprint(w, `{"Name":"postmarkapp.com","DKIMVerified":false,"DKIMHost":"jan2013pm._domainkey.postmarkapp.com","DKIMTextValue":"old","DKIMPendingHost":"2013pm._domainkey.postmarkapp.com","DKIMPendingTextValue":"k=rsa; p=MIGf","ReturnPathDomain":"pm-bounces.postmarkapp.com","ReturnPathDomainVerified":false,"ReturnPathDomainCNAMEValue":"pm.mtasv.net","ID":36735}`)
 		case "/stats/outbound":
-			fmt.Fprint(w, `{"Sent":615,"Bounced":64,"BounceRate":10.406,"SpamComplaints":10,"SpamComplaintsRate":1.626,"UniqueOpens":26,"WithOpenTracking":51,"WithLinkTracking":90,"TotalClicks":72,"UniqueLinksClicked":30}`)
+			if r.URL.Query().Get("messagestream") == "broadcasts" {
+				fmt.Fprint(w, `{"Sent":15}`)
+				return
+			}
+			fmt.Fprint(w, `{"SMTPApiErrors":25,"Sent":615,"Bounced":64,"BounceRate":10.406,"SpamComplaints":10,"SpamComplaintsRate":1.626,"UniqueOpens":26,"WithOpenTracking":51,"WithLinkTracking":90,"TotalClicks":72,"UniqueLinksClicked":30}`)
 		case "/stats/outbound/bounces":
-			fmt.Fprint(w, `{"Days":[],"HardBounce":12,"SMTPApiError":25,"SoftBounce":36,"Transient":16}`)
+			fmt.Fprint(w, `{"Days":[{"Date":"2014-01-14","HardBounce":12,"SMTPApiError":25},{"Date":"2014-01-15","SoftBounce":36,"Blocked":16},{"Date":"1999-01-01","Blocked":999}],"HardBounce":12,"SMTPApiError":25,"SoftBounce":36,"Blocked":16}`)
+		case "/stats/outbound/sends":
+			fmt.Fprint(w, `{"Days":[{"Date":"2014-01-09","Sent":600},{"Date":"2014-01-15","Sent":15}],"Sent":615}`)
+		case "/messages/outbound":
+			if r.URL.Query().Get("messagestream") != "outbound" {
+				fmt.Fprint(w, `{"TotalCount":0,"Messages":[]}`)
+				return
+			}
+			fmt.Fprint(w, `{"TotalCount":900,"Messages":[{"MessageID":"m1","Status":"Sent","From":"\"Joe\" <Joe@Shop.example>","Recipients":["a@example.com"],"Subject":"Hi\u001b[31m","MessageStream":"outbound","ReceivedAt":"2014-01-14T10:00:00-05:00"},
+				{"MessageID":"m-14-3","Status":"Sent","From":"joe@shop.example","Recipients":["b@example.com"],"Subject":"Later","ReceivedAt":"2014-01-14T11:00:00-05:00"}]}`)
+		case "/messages/outbound/m1/details":
+			fmt.Fprint(w, `{"TextBody":"private text","HtmlBody":"private html","MessageEvents":[{"Recipient":"a@example.com","Type":"Opened","ReceivedAt":"2014-01-14T10:05:00-05:00","Details":{"Summary":"opened"}},
+				{"Recipient":"a@example.com","Type":"Delivered","ReceivedAt":"2014-01-14T10:01:00-05:00","Details":{"DeliveryMessage":"smtp;250 OK"}}]}`)
+		case "/message-streams/outbound/suppressions/dump":
+			fmt.Fprint(w, `{"Suppressions":[{"EmailAddress":"old@example.com","SuppressionReason":"HardBounce","Origin":"Recipient","CreatedAt":"2013-12-10T08:58:33-05:00"},{"EmailAddress":"new@example.com","SuppressionReason":"SpamComplaint","Origin":"Recipient","CreatedAt":"2013-12-11T08:58:33-05:00"}]}`)
+		case "/message-streams/broadcasts/suppressions/dump":
+			fmt.Fprint(w, `{"Suppressions":[]}`)
+		case "/webhooks":
+			fmt.Fprint(w, `{"Webhooks":[{"ID":1,"Url":"https://user:hook-secret@hooks.example.com/in/hook-secret?key=hook-secret","MessageStream":"outbound","HttpAuth":{"Username":"u","Password":"hook-secret"},"Triggers":{"Bounce":{"Enabled":true,"IncludeContent":false},"SpamComplaint":{"Enabled":true},"Open":{"Enabled":false}}}]}`)
 		case "/message-streams":
 			fmt.Fprint(w, `{"MessageStreams":[{"ID":"outbound","Name":"Transactional Stream","MessageStreamType":"Transactional","ArchivedAt":null},{"ID":"broadcasts","Name":"Broadcast Stream","MessageStreamType":"Broadcasts","ArchivedAt":null},{"ID":"inbound","Name":"Inbound","MessageStreamType":"Inbound","ArchivedAt":null}]}`)
 		case "/bounces":
 			day := map[string]string{"outbound": "14", "broadcasts": "15"}[r.URL.Query().Get("messagestream")]
 			var list []map[string]any
 			for i := range 10 {
-				list = append(list, map[string]any{"Type": "HardBounce", "Email": "a\x1b[31m@example.com",
+				list = append(list, map[string]any{"ID": i + 1, "MessageID": fmt.Sprintf("m-%s-%d", day, i), "From": "joe@shop.example", "Details": "550 no such user", "MessageStream": r.URL.Query().Get("messagestream"), "Type": "HardBounce", "Email": "a\x1b[31m@example.com",
 					"Subject": "Test\r\n\u202e" + day, "BouncedAt": fmt.Sprintf("2014-01-%sT16:%02d:19.6421112-05:00", day, i)})
 			}
 			json.NewEncoder(w).Encode(map[string]any{"TotalCount": 10, "Bounces": list})
@@ -78,6 +102,8 @@ func serve(t *testing.T, override func(w http.ResponseWriter, r *http.Request) b
 	t.Cleanup(srv.Close)
 	c := New("work", accountToken)
 	c.base = srv.URL
+	now = func() time.Time { return time.Date(2014, 1, 15, 18, 0, 0, 0, time.UTC) }
+	t.Cleanup(func() { now = time.Now })
 	return c, f
 }
 
@@ -118,26 +144,10 @@ func TestListAndOpen(t *testing.T) {
 	if !strings.Contains(text(items[1].Facts), "masked") {
 		t.Errorf("no masked-token fact: %v", items[1].Facts)
 	}
-	all := []any{c, items}
-	for _, it := range items[:1] {
-		facts, err := c.Open(ctx, it)
-		if err != nil {
-			t.Fatal(err)
-		}
-		s := text(facts)
-		for _, want := range []string{"Sent (30 days): 615", "26 of 51", "72 total", "hard 12, soft 36", "Broadcast Stream", "a[31m@example.com", `"Test15"`} {
-			if !strings.Contains(s, want) {
-				t.Errorf("missing %q in\n%s", want, s)
-			}
-		}
-		if n := strings.Count(s, "Bounce: "); n != 15 {
-			t.Errorf("%d bounces", n)
-		}
-		if strings.Index(s, "2014-01-15") > strings.Index(s, "2014-01-14") || strings.ContainsAny(s, "\x1b\r\u202e") {
-			t.Errorf("unsorted or unstripped:\n%q", s)
-		}
-		all = append(all, facts)
+	if m := items[0].Mail; m == nil || m.Sent != 615 || m.Bounced != 64 || !slices.Equal(m.Days, []int64{600, 0, 0, 0, 0, 0, 15}) {
+		t.Errorf("mail = %+v", m)
 	}
+	all := []any{c, items}
 	facts, err := c.Open(ctx, items[2])
 	if err != nil {
 		t.Fatal(err)
@@ -148,6 +158,65 @@ func TestListAndOpen(t *testing.T) {
 		}
 	}
 	noSecrets(t, append(all, facts)...)
+}
+
+func TestServerPanes(t *testing.T) {
+	c, _ := serve(t, nil)
+	ctx := context.Background()
+	it := services.Item{ID: "1", Name: "Staging", Type: typeServer}
+	if c.Panes(services.Item{Type: typeDomain}) != nil {
+		t.Error("a domain has no panes")
+	}
+	got := map[string]services.Content{}
+	var all []any
+	for _, p := range c.Panes(it) {
+		x, err := c.Load(ctx, it, p.ID, services.Week)
+		if err != nil {
+			t.Fatalf("%s: %v", p.ID, err)
+		}
+		got[p.ID] = x
+		all = append(all, x)
+	}
+	noSecrets(t, all...)
+	if b, _ := json.Marshal(all); strings.Contains(string(b), "hook-secret") || strings.ContainsAny(string(b), "\x1b\u202e") || strings.Contains(string(b), `\u001b`) {
+		t.Errorf("secret or control character in %s", b)
+	}
+
+	s := got["sending"]
+	if len(s.Chart) != 7 || s.Chart[0].Value != 600 || s.Chart[0].Label != "9 Jan" || s.Chart[5].Bad != 12 || s.Chart[6].Bad != 52 {
+		t.Errorf("chart %+v", s.Chart)
+	}
+	if text(s.Stats) != "Sent: 615\nBounced: 64 (10.4%)\nSpam reports: 10 (1.63%)\nRefused: 25\nOpened: 51.0%\n" {
+		t.Errorf("stats\n%s", text(s.Stats))
+	}
+	if why := fmt.Sprint(s.Tops[0].Rows); why != "[{soft bounce 36} {refused by Postmark 25} {blocked 16} {hard bounce 12}]" {
+		t.Errorf("why %s", why)
+	}
+	if s.Tops[1].Rows[0] != (services.Count{Label: "joe@shop.example", N: 20}) || s.Tops[2].Rows[0].Label != "example.com" || s.Tops[3].Rows[1].N != 15 {
+		t.Errorf("rankings %+v", s.Tops[1:])
+	}
+
+	m := got["messages"]
+	if len(m.List.Rows) != 2 || m.List.Rows[0].Cells[1] != "hard bounce" || m.List.Rows[1].Cells[1] != "sent" || m.List.Rows[1].Cells[3] != "joe@shop.example" ||
+		len(m.Notes) != 1 || !strings.Contains(m.Notes[0], "2 of 900") {
+		t.Errorf("messages %+v %v", m.List.Rows, m.Notes)
+	}
+	events, err := c.OpenRow(ctx, it, "messages", m.List.Rows[1])
+	if err != nil || len(events) != 2 || events[0].Label != "delivered" || !strings.Contains(events[0].Value, "250 OK") || strings.Contains(text(events), "private") {
+		t.Errorf("events %v %v", events, err)
+	}
+	if b := got["bounces"].List.Rows; len(b) != 20 || !strings.Contains(b[0].Facts[6].Value, "Test") || b[0].Cells[4] != "550 no such user" || b[0].ID != "broadcasts/10" {
+		t.Errorf("bounces %+v", b[0])
+	}
+	if l := got["suppressions"].List.Rows; len(l) != 2 || l[0].Copy != "new@example.com" || l[0].Cells[1] != "spam complaint" {
+		t.Errorf("suppressions %+v", l)
+	}
+	if f := text(got["settings"].Facts); !strings.Contains(f, "Webhook: hooks.example.com, for bounce, spam complaint (outbound)") || !strings.Contains(f, "Broadcast Stream (broadcasts), broadcasts") {
+		t.Errorf("settings\n%s", f)
+	}
+	if _, err := c.Load(ctx, services.Item{ID: "2", Type: typeServer}, "sending", services.Week); err == nil {
+		t.Error("a missing server must be an error")
+	}
 }
 
 // A server that echoes request headers must not get a token into anything.
@@ -175,6 +244,10 @@ func TestErrorsNeverCarryTokens(t *testing.T) {
 	facts, err := c.Open(ctx, items[0])
 	if err != nil {
 		t.Fatal(err)
+	}
+	for _, p := range c.Panes(items[0]) {
+		x, err := c.Load(ctx, items[0], p.ID, services.Week)
+		noSecrets(t, x, err, fmt.Sprint(err))
 	}
 	c2, _ := serve(t, echo)
 	_, listErr := c2.List(ctx)
@@ -217,6 +290,14 @@ func TestVerify(t *testing.T) {
 	}
 	if len(f.hits) != 0 || c.Actions(services.Item{Type: typeServer}) != nil {
 		t.Errorf("hits = %v", f.hits)
+	}
+}
+
+func TestWords(t *testing.T) {
+	for in, want := range map[string]string{"HardBounce": "hard bounce", "DMARCPolicy": "DMARC policy", "DnsError": "DNS error", "Blocked": "blocked", "": ""} {
+		if got := words(in); got != want {
+			t.Errorf("%q = %q", in, got)
+		}
 	}
 }
 

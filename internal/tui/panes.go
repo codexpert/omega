@@ -1,8 +1,10 @@
 package tui
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -35,6 +37,8 @@ type paneState struct {
 	vp   viewport.Model
 }
 
+func (s *paneState) old() bool { return !s.Manual && time.Since(s.at) > time.Minute }
+
 type paneMsg struct {
 	page *panesPage
 	pane int
@@ -47,6 +51,9 @@ func newPanes(it services.Item, panes []services.Pane) *panesPage {
 	p := &panesPage{it: it}
 	for _, x := range panes {
 		p.panes = append(p.panes, paneState{Pane: x, l: newList(), vp: viewport.New()})
+	}
+	if i := slices.IndexFunc(panes, func(x services.Pane) bool { return len(x.Ranges) > 0 }); i >= 0 {
+		p.rng = panes[i].Ranges[0]
 	}
 	return p
 }
@@ -64,7 +71,7 @@ func (p *panesPage) hints() string {
 	if s.ID == "dns" {
 		h += "s server  "
 	}
-	if s.Ranged {
+	if len(s.Ranges) > 0 {
 		h += "t time range  "
 	}
 	return h + "a actions  w dashboard  r refresh  esc back"
@@ -99,7 +106,7 @@ func (p *panesPage) load(a *App) tea.Cmd {
 // open shows a pane, loading it if it has nothing recent.
 func (p *panesPage) open(a *App, i int) tea.Cmd {
 	p.cur = (i + len(p.panes)) % len(p.panes)
-	if s := &p.panes[p.cur]; !s.busy && (!s.have || time.Since(s.at) > time.Minute) {
+	if s := &p.panes[p.cur]; !s.busy && (!s.have || s.old()) {
 		return p.load(a)
 	}
 	return nil
@@ -119,7 +126,7 @@ func (p *panesPage) rows() (out []services.Row) {
 }
 
 func rowID(rows []services.Row) func(int) string {
-	return func(i int) string { return strings.Join(rows[i].Cells, "\x00") }
+	return func(i int) string { return cmp.Or(rows[i].ID, strings.Join(rows[i].Cells, "\x00")) }
 }
 
 // serverAt finds the user's server with this address.
@@ -139,7 +146,7 @@ func (p *panesPage) update(a *App, msg tea.Msg) tea.Cmd {
 	case openedMsg:
 		return p.open(a, p.cur)
 	case tickMsg:
-		if s := &p.panes[p.cur]; !s.busy && !s.at.IsZero() && time.Since(s.at) > time.Minute {
+		if s := &p.panes[p.cur]; !s.busy && !s.at.IsZero() && s.old() {
 			return p.load(a)
 		}
 	case doneMsg:
@@ -186,12 +193,12 @@ func (p *panesPage) key(a *App, k tea.KeyPressMsg) tea.Cmd {
 	case "r":
 		return p.load(a)
 	case "t":
-		if !s.Ranged {
+		if len(s.Ranges) == 0 {
 			return nil
 		}
-		p.rng = (p.rng + 1) % (services.Month + 1)
+		p.rng = s.Ranges[(slices.Index(s.Ranges, p.rng)+1)%len(s.Ranges)]
 		for i := range p.panes {
-			if x := &p.panes[i]; x.Ranged { // drop the numbers of the old range
+			if x := &p.panes[i]; len(x.Ranges) > 0 { // drop the numbers of the old range
 				x.seq++
 				x.have, x.busy, x.err, x.c = false, false, nil, services.Content{}
 			}
@@ -210,7 +217,12 @@ func (p *panesPage) key(a *App, k tea.KeyPressMsg) tea.Cmd {
 		r := rows[s.l.cur]
 		switch k.String() {
 		case "enter":
-			return push(&factsPage{clean(r.Cells[0]), r.Facts, viewport.New()})
+			f := &factsPage{name: clean(r.Cells[0]), facts: r.Facts, vp: viewport.New()}
+			if o, ok := a.service(p.it).(services.RowOpener); ok && r.ID != "" {
+				it, id := p.it, s.ID
+				f.more = func(ctx context.Context) ([]services.Fact, error) { return o.OpenRow(ctx, it, id, r) }
+			}
+			return push(f)
 		case "y":
 			return copyText(clean(r.Copy))
 		case "s":
@@ -244,7 +256,7 @@ func (p *panesPage) view(a *App, w, h int) string {
 		}
 		line += l + " "
 	}
-	if s.Ranged {
+	if len(s.Ranges) > 0 {
 		line += dim.Render("last " + p.rng.String())
 	}
 	if s.busy && s.have {
@@ -338,7 +350,7 @@ func contentText(c services.Content, w int) string {
 		b.WriteString(" " + top + "\n " + low + "\n\n")
 	}
 	if len(c.Chart) > 0 {
-		b.WriteString(chart(c.Chart, w-2, 8) + "\n")
+		b.WriteString(chart(c.Chart, cmp.Or(c.BadLabel, "5xx"), w-2, 8) + "\n")
 	}
 	if len(c.Tops) > 0 {
 		b.WriteString(tops(c.Tops, w) + "\n")
@@ -348,7 +360,7 @@ func contentText(c services.Content, w int) string {
 }
 
 // chart draws bars h rows high, with a second strip for failures.
-func chart(pts []services.Point, w, h int) string {
+func chart(pts []services.Point, badLabel string, w, h int) string {
 	const axis = 7
 	var top, bad int64 = 1, 0
 	for _, p := range pts {
@@ -394,7 +406,7 @@ func chart(pts []services.Point, w, h int) string {
 		for _, p := range pts {
 			s.WriteString(bar(p.Bad, bad, 0, 1))
 		}
-		out = append(out, " "+dim.Render(right("5xx", axis-1))+" "+red.Render(s.String())+dim.Render(" max "+short(bad)))
+		out = append(out, " "+dim.Render(right(badLabel, axis-1))+" "+red.Render(s.String())+dim.Render(" max "+short(bad)))
 	}
 	var s strings.Builder
 	for i, p := range pts {
@@ -444,23 +456,57 @@ type factsPage struct {
 	name  string
 	facts []services.Fact
 	vp    viewport.Model
+	more  func(context.Context) ([]services.Fact, error) // nil when there is nothing to fetch
+	busy  bool
+	err   error
+}
+
+type rowMsg struct {
+	page  *factsPage
+	facts []services.Fact
+	err   error
 }
 
 func (p *factsPage) title() string           { return p.name }
 func (p *factsPage) field() *textinput.Model { return nil }
 func (p *factsPage) hints() string           { return "up/down scroll  esc back" }
 
-func (p *factsPage) update(_ *App, msg tea.Msg) tea.Cmd {
-	var cmd tea.Cmd
-	if k, ok := msg.(tea.KeyPressMsg); ok {
-		p.vp, cmd = p.vp.Update(k)
+func (p *factsPage) update(a *App, msg tea.Msg) tea.Cmd {
+	switch m := msg.(type) {
+	case openedMsg:
+		if p.more == nil {
+			return nil
+		}
+		p.busy = true
+		return func() tea.Msg {
+			ctx, cancel := context.WithTimeout(a.ctx, 30*time.Second)
+			defer cancel()
+			f, err := p.more(ctx)
+			return rowMsg{p, f, err}
+		}
+	case rowMsg:
+		if m.page == p {
+			p.busy, p.err = false, m.err
+			p.facts = append(slices.Clone(p.facts), m.facts...)
+		}
+	case tea.KeyPressMsg:
+		var cmd tea.Cmd
+		p.vp, cmd = p.vp.Update(m)
+		return cmd
 	}
-	return cmd
+	return nil
 }
 
 func (p *factsPage) view(_ *App, w, h int) string {
+	s := "\n" + factLines(p.facts, w)
+	switch {
+	case p.busy:
+		s += "\n " + dim.Render("Loading...")
+	case p.err != nil:
+		s += "\n " + red.Render(clean(p.err.Error()))
+	}
 	p.vp.SetWidth(w)
 	p.vp.SetHeight(h)
-	p.vp.SetContent("\n" + factLines(p.facts, w))
+	p.vp.SetContent(s)
 	return p.vp.View()
 }

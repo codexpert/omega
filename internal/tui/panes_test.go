@@ -3,6 +3,8 @@ package tui
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -23,7 +25,7 @@ func (f *fakeZones) Account() string                         { return "cf" }
 func (f *fakeZones) Kind() string                            { return "cloudflare" }
 func (f *fakeZones) Actions(services.Item) []services.Action { return nil }
 func (f *fakeZones) Panes(services.Item) []services.Pane {
-	return []services.Pane{{ID: "traffic", Title: "Traffic", Ranged: true}, {ID: "dns", Title: "DNS"}}
+	return []services.Pane{{ID: "traffic", Title: "Traffic", Ranges: []services.Range{services.Day, services.Week}}, {ID: "dns", Title: "DNS"}}
 }
 
 func (f *fakeZones) Load(_ context.Context, _ services.Item, pane string, r services.Range) (services.Content, error) {
@@ -52,8 +54,8 @@ func zoneApp(t *testing.T) (*App, *fakeZones) {
 	a.b.Services = []services.Service{f}
 	a.servers = []infra.Server{{ID: "s", Name: "beacon", IP: "203.0.113.7"}}
 	a.items = []services.Item{
-		{ID: "1", Account: "cf", Kind: "cloudflare", Type: "zone", Name: "quiet.com", Traffic: &services.Traffic{Hours: make([]int64, 24)}},
-		{ID: "2", Account: "cf", Kind: "cloudflare", Type: "zone", Name: "busy.com", Traffic: &services.Traffic{Requests: 1_250_000, Errors: 20_000, Hours: []int64{1, 9}}},
+		{ID: "1", Account: "cf", Kind: "cloudflare", Type: "zone", Name: "quiet.com", Health: services.OK, Traffic: &services.Traffic{Hours: make([]int64, 24)}},
+		{ID: "2", Account: "cf", Kind: "cloudflare", Type: "zone", Name: "busy.com", Health: services.OK, Traffic: &services.Traffic{Requests: 1_250_000, Errors: 20_000, Hours: []int64{1, 9}}},
 	}
 	return a, f
 }
@@ -84,7 +86,7 @@ func TestZonePages(t *testing.T) {
 	enter, tab := tea.KeyPressMsg{Code: tea.KeyEnter}, tea.KeyPressMsg{Code: tea.KeyTab}
 	a, f := zoneApp(t)
 	press(a, "4", "o") // by requests
-	see(t, a, "1.2M", "20.0k", "sorted by requests")
+	see(t, a, "1.2M", "20.0k", "sorted by volume")
 	follow(a, enter)
 	see(t, a, "busy.com", "over 24 hours", "9.0k", "max 3", "a.com")
 	press(a, "t")
@@ -125,5 +127,31 @@ func TestZonePagesFitAnyWindow(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// Hundreds of unverified customer domains must not bury everything else.
+func TestCrowdsAreGrouped(t *testing.T) {
+	a, f := zoneApp(t)
+	f.err = nil
+	for i := range 60 {
+		it := services.Item{ID: strconv.Itoa(i), Account: "cf", Kind: "cloudflare", Type: "sending domain", Name: fmt.Sprintf("d%d.example", i), Health: services.Warn, Summary: "DKIM not verified"}
+		if i >= 40 {
+			it.Health, it.Name = services.OK, fmt.Sprintf("fine%d.example", i)
+		}
+		a.items = append(a.items, it)
+	}
+	a.items = append(a.items, services.Item{ID: "x", Account: "cf", Kind: "cloudflare", Type: "zone", Name: "broken.com", Health: services.Bad})
+	sortItems(a.items)
+	if a.items[0].Name != "broken.com" || a.items[3].Type != "sending domain" {
+		t.Errorf("order: %s, %s", a.items[0].Name, a.items[3].Name)
+	}
+	if l := a.alerts(); len(l) != 2 || l[1].text != "40 sending domains with a problem" || l[1].sev != 1 {
+		t.Fatalf("alerts %+v", l)
+	}
+	a.handle(a.openCrowd(crowd{"cf", "cloudflare", "sending domain"}))
+	see(t, a, "d0.example")
+	if v := a.tabs[a.tab].(*servicesTab); len(v.rows(a)) != 40 {
+		t.Errorf("%d rows", len(v.rows(a)))
 	}
 }

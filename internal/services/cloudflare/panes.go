@@ -21,10 +21,11 @@ import (
 var _ services.Paneler = (*Client)(nil)
 
 func (c *Client) Panes(services.Item) []services.Pane {
+	ranges := []services.Range{services.Day, services.Week, services.Month}
 	return []services.Pane{
-		{ID: "traffic", Title: "Traffic", Ranged: true},
+		{ID: "traffic", Title: "Traffic", Ranges: ranges},
 		{ID: "dns", Title: "DNS"},
-		{ID: "security", Title: "Security", Ranged: true},
+		{ID: "security", Title: "Security", Ranges: ranges},
 		{ID: "settings", Title: "Settings"},
 	}
 }

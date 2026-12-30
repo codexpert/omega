@@ -95,10 +95,19 @@ func (a *App) alerts() []alert {
 			add(1, ref, "review requested: "+p.Title, open)
 		}
 	}
+	many := crowds(a.items)
+	worst := map[crowd]int{}
 	for _, it := range a.items {
+		if c := crowdOf(it); many[c] > 0 {
+			worst[c] = max(worst[c], btoi(it.Health != services.OK)+btoi(it.Health == services.Bad))
+			continue
+		}
 		if it.Health != services.OK {
 			add(1+btoi(it.Health == services.Bad), it.Name, it.Type+": "+it.Summary, func() tea.Cmd { return a.openItem(it) })
 		}
+	}
+	for c, n := range many {
+		add(worst[c], c.account, plural(n, c.typ)+" with a problem", func() tea.Cmd { return a.openCrowd(c) })
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].sev > out[j].sev })
 	return out
@@ -205,8 +214,11 @@ func (o *overview) view(a *App, w, h int) string {
 		gh = " " + bold.Render("GitHub   ") + dim.Render("not set up")
 	}
 	sv := " " + bold.Render("Services ") + plural(len(a.items), "item")
-	var requests, failed int64
+	var requests, failed, mails int64
 	for _, it := range a.items {
+		if it.Mail != nil {
+			mails += it.Mail.Sent
+		}
 		if t := it.Traffic; t != nil {
 			requests += t.Requests
 			failed += t.Errors
@@ -214,6 +226,9 @@ func (o *overview) view(a *App, w, h int) string {
 	}
 	if requests > 0 {
 		sv += fmt.Sprintf("  %s requests in 24h  %s failed (5xx)", short(requests), short(failed))
+	}
+	if mails > 0 {
+		sv += fmt.Sprintf("  %s emails in 7 days", short(mails))
 	}
 	if len(a.b.Services) == 0 {
 		sv = " " + bold.Render("Services ") + dim.Render("none yet: run  omega auth add cloudflare <name>")

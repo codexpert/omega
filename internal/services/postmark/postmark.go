@@ -9,8 +9,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,7 +29,6 @@ const (
 	dashboard = "https://account.postmarkapp.com"
 	pageSize  = 100
 	workers   = 4
-	recent    = 15
 
 	// Postmark asks for bounces under 10% and spam complaints under 0.1%.
 	// Warnings start at half of each.
@@ -92,16 +89,10 @@ type domain struct {
 }
 
 type stats struct {
-	Sent, Bounced, SpamComplaints   int
-	BounceRate, SpamComplaintsRate  float64
-	UniqueOpens, WithOpenTracking   int
-	TotalClicks, UniqueLinksClicked int
-	WithLinkTracking                int
-}
-
-type bounce struct {
-	Type, Email, Subject string
-	BouncedAt            time.Time
+	Sent, Bounced, SpamComplaints  int64
+	SMTPApiErrors                  int64
+	BounceRate, SpamComplaintsRate float64
+	UniqueOpens, WithOpenTracking  int64
 }
 
 type stream struct {
@@ -221,13 +212,19 @@ func (c *Client) serverItem(ctx context.Context, s server) services.Item {
 	if err := c.serverGet(ctx, token, "/stats/outbound?fromdate="+since(7), &st); err != nil {
 		return unavailable(err.Error())
 	}
+	it.Mail = &services.Mail{Sent: st.Sent, Bounced: st.Bounced, Spam: st.SpamComplaints}
+	if days, err := c.days(ctx, token, "sends", 7); err == nil { // only the small chart needs it
+		for _, d := range days {
+			it.Mail.Days = append(it.Mail.Days, d.n["Sent"])
+		}
+	}
 	if st.Sent == 0 {
 		it.Summary = "no mail in 7 days"
 	} else {
 		it.Summary = fmt.Sprintf("%d sent in 7d, %.1f%% bounced, %.2f%% spam", st.Sent, st.BounceRate, st.SpamComplaintsRate)
 	}
 	it.Facts = append(it.Facts,
-		services.Fact{Label: "Sent (7 days)", Value: strconv.Itoa(st.Sent)},
+		services.Fact{Label: "Sent (7 days)", Value: strconv.FormatInt(st.Sent, 10)},
 		services.Fact{Label: "Bounce rate (7 days)", Value: fmt.Sprintf("%.2f%% (keep under 10%%)", st.BounceRate)},
 		services.Fact{Label: "Spam complaint rate (7 days)", Value: fmt.Sprintf("%.3f%% (keep under 0.1%%)", st.SpamComplaintsRate)},
 	)
@@ -288,7 +285,7 @@ func (c *Client) Open(ctx context.Context, it services.Item) ([]services.Fact, e
 	}
 	switch it.Type {
 	case typeServer:
-		return c.openServer(ctx, id)
+		return c.settings(ctx, id)
 	case typeDomain:
 		var d domain
 		if err := c.accountDo(ctx, http.MethodGet, "/domains/"+id, &d); err != nil {
@@ -297,79 +294,6 @@ func (c *Client) Open(ctx context.Context, it services.Item) ([]services.Fact, e
 		return dnsFacts(d), nil
 	}
 	return nil, fmt.Errorf("postmark: unknown item type %q", it.Type)
-}
-
-func (c *Client) openServer(ctx context.Context, id string) ([]services.Fact, error) {
-	var s server
-	if err := c.accountDo(ctx, http.MethodGet, "/servers/"+id, &s); err != nil {
-		return nil, err
-	}
-	token := s.usableToken()
-	if token == "" {
-		return []services.Fact{{Label: "Details", Value: noToken}}, nil
-	}
-	var facts []services.Fact
-	add := func(label, format string, args ...any) {
-		facts = append(facts, services.Fact{Label: label, Value: fmt.Sprintf(format, args...)})
-	}
-	from := "?fromdate=" + since(30)
-
-	var st stats
-	if err := c.serverGet(ctx, token, "/stats/outbound"+from, &st); err != nil {
-		add("Stats", "%v", err)
-	} else {
-		add("Sent (30 days)", "%d", st.Sent)
-		add("Bounced (30 days)", "%d (%.2f%%)", st.Bounced, st.BounceRate)
-		add("Spam complaints (30 days)", "%d (%.3f%%)", st.SpamComplaints, st.SpamComplaintsRate)
-		if st.WithOpenTracking > 0 {
-			add("Unique opens (30 days)", "%d of %d tracked (%.1f%%)", st.UniqueOpens, st.WithOpenTracking,
-				100*float64(st.UniqueOpens)/float64(st.WithOpenTracking))
-		} else {
-			add("Opens (30 days)", "not tracked")
-		}
-		if st.WithLinkTracking > 0 {
-			add("Clicks (30 days)", "%d total, %d unique links", st.TotalClicks, st.UniqueLinksClicked)
-		} else {
-			add("Clicks (30 days)", "not tracked")
-		}
-	}
-
-	var types struct{ HardBounce, SoftBounce, Transient, SMTPApiError int }
-	if err := c.serverGet(ctx, token, "/stats/outbound/bounces"+from, &types); err != nil {
-		add("Bounce types", "%v", err)
-	} else {
-		add("Bounce types (30 days)", "hard %d, soft %d, transient %d, SMTP API error %d",
-			types.HardBounce, types.SoftBounce, types.Transient, types.SMTPApiError)
-	}
-
-	var streams struct{ MessageStreams []stream }
-	if err := c.serverGet(ctx, token, "/message-streams?MessageStreamType=All", &streams); err != nil {
-		add("Message streams", "%v", err)
-	}
-	// /bounces covers only the default transactional stream unless asked
-	// per stream, so merge them.
-	var bounces []bounce
-	for _, m := range streams.MessageStreams {
-		if m.ArchivedAt != nil {
-			continue
-		}
-		add("Stream", "%s (%s, %s)", clean(m.Name), clean(m.ID), clean(m.MessageStreamType))
-		if m.MessageStreamType == "Inbound" {
-			continue
-		}
-		var page struct{ Bounces []bounce }
-		path := fmt.Sprintf("/bounces?count=%d&offset=0&messagestream=%s", recent, url.QueryEscape(m.ID))
-		if err := c.serverGet(ctx, token, path, &page); err != nil {
-			add("Recent bounces", "%s: %v", clean(m.ID), err)
-		}
-		bounces = append(bounces, page.Bounces...)
-	}
-	slices.SortStableFunc(bounces, func(a, b bounce) int { return b.BouncedAt.Compare(a.BouncedAt) })
-	for _, b := range bounces[:min(len(bounces), recent)] {
-		add("Bounce", "%s  %s  %s  %q", b.BouncedAt.UTC().Format("2006-01-02 15:04 UTC"),
-			clean(b.Type), clean(b.Email), clean(b.Subject))
-	}
-	return facts, ctx.Err()
 }
 
 func dnsFacts(d domain) []services.Fact {
@@ -452,8 +376,10 @@ func itemID(it services.Item) (string, error) {
 
 // since is the first day of an n-day window; Postmark stats use Eastern time.
 func since(days int) string {
-	return time.Now().In(time.FixedZone("EST", -5*3600)).AddDate(0, 0, 1-days).Format(time.DateOnly)
+	return now().In(time.FixedZone("EST", -5*3600)).AddDate(0, 0, 1-days).Format(time.DateOnly)
 }
+
+var now = time.Now
 
 // clean drops control and invisible format characters (terminal escapes, bidi
 // overrides) from remote text.

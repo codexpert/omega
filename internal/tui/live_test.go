@@ -66,7 +66,7 @@ func TestCloudflareLive(t *testing.T) {
 	x.wait("requests in 24h", 60*time.Second)
 	shot(x, "cf-overview")
 	x.keys("4oo")
-	x.wait("sorted by 5xx", 3*time.Second)
+	x.wait("sorted by failures", 3*time.Second)
 	shot(x, "cf-list")
 	x.keys("ooo" + enter)
 	x.wait("Busiest paths", 60*time.Second)
@@ -91,6 +91,44 @@ func TestCloudflareLive(t *testing.T) {
 	shot(x, "cf-settings")
 	x.keys("a")
 	x.wait("read_only is on", 3*time.Second)
+}
+
+// TestPostmarkLive is the same for OMEGA_LIVE_POSTMARK. It opens the busiest server.
+func TestPostmarkLive(t *testing.T) {
+	name := os.Getenv("OMEGA_LIVE_POSTMARK")
+	if name == "" {
+		t.Skip("set OMEGA_LIVE_POSTMARK to an account name")
+	}
+	h := home(t, "github: {orgs: []}\nssh: {import_config: false}\nread_only: true\n")
+	if err := os.WriteFile(filepath.Join(h, "accounts.yaml"), []byte("- {name: "+name+", type: postmark}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	x := start(t, 160, 45, "OMEGA_HOME="+h)
+	x.wait("emails in 7 days", 60*time.Second)
+	shot(x, "pm-overview")
+	x.keys("4o")
+	x.wait("sorted by volume", 3*time.Second)
+	shot(x, "pm-list")
+	x.keys(enter)
+	x.wait("Why mail failed", 60*time.Second)
+	shot(x, "pm-sending")
+	x.keys("t")
+	x.wait("last 30 days", 3*time.Second)
+	x.wait("Why mail failed", 60*time.Second)
+	shot(x, "pm-month")
+	for _, p := range []struct{ head, name string }{{"SUBJECT", "pm-messages"}, {"REASON", "pm-bounces"}, {"ADDED BY", "pm-suppressed"}, {"SMTP sending", "pm-settings"}} {
+		x.keys("\t")
+		x.wait(p.head, 60*time.Second)
+		shot(x, p.name)
+		if p.name == "pm-messages" {
+			x.keys(enter)
+			x.wait("Message ID", 5*time.Second)
+			time.Sleep(3 * time.Second)
+			shot(x, "pm-message")
+			x.keys(esc)
+			time.Sleep(200 * time.Millisecond)
+		}
+	}
 }
 
 func docker(t *testing.T, args ...string) string {
