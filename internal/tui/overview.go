@@ -174,29 +174,81 @@ func (o *overview) update(a *App, msg tea.Msg) tea.Cmd {
 	return nil
 }
 
-func (o *overview) view(a *App, w, h int) string {
-	up, down, off, wait := 0, 0, 0, 0
+// tally counts the servers by state.
+type tally struct{ up, down, off, wait int }
+
+func (a *App) count() (n tally) {
 	for _, s := range a.servers {
 		switch hl := a.health[s.ID]; {
 		case s.Status == infra.Stopped:
-			off++
+			n.off++
 		case hl == nil || (hl.err == nil && !hl.have):
-			wait++
+			n.wait++
 		case hl.err != nil:
-			down++
+			n.down++
 		default:
-			up++
+			n.up++
 		}
 	}
-	line := " " + bold.Render("Servers  ") + green.Render(fmt.Sprintf("%d reachable", up))
-	if down > 0 {
-		line += "  " + red.Render(fmt.Sprintf("%d not reachable", down))
+	return
+}
+
+func (o *overview) view(a *App, w, h int) string {
+	out := a.dashboard(w, h)
+	if out == nil {
+		out = a.brief(w)
 	}
-	if off > 0 {
-		line += "  " + yellow.Render(fmt.Sprintf("%d off", off))
+	room := h - len(out)
+	list, side := w, []string(nil)
+	if w >= 130 {
+		sw := min(62, w*2/5)
+		if side = a.busiest(sw, room); side != nil {
+			list = w - sw - 2
+		}
 	}
-	if wait > 0 {
-		line += "  " + dim.Render(fmt.Sprintf("%d checking", wait))
+	rows := o.rows(a)
+	left := []string{" " + accent.Render("Needs attention") + dim.Render(fmt.Sprintf("  %d", len(rows))) + "  " + o.l.filterLine()}
+	if len(rows) == 0 {
+		msg := "Nothing right now."
+		if a.count().wait > 0 || a.serversLoading {
+			msg = "Nothing so far, still checking servers."
+		}
+		left = append(left, " "+green.Render(msg))
+	}
+	from, to := o.l.window(len(rows), room-len(left), alertID(rows))
+	for i := from; i < to; i++ {
+		r := rows[i]
+		mark := []string{cyan.Render("·"), yellow.Render("▲"), red.Render("●")}[r.sev]
+		left = append(left, row(list, i == o.l.cur, " "+mark+" "+bold.Render(cell(r.where, 24))+" "+r.text))
+	}
+	for i := range max(len(left), len(side)) {
+		l, r := "", ""
+		if i < len(left) {
+			l = left[i]
+		}
+		if i < len(side) {
+			r = "  " + side[i]
+		}
+		if side != nil {
+			l = cell(l, list)
+		}
+		out = append(out, l+r)
+	}
+	return strings.Join(out, "\n")
+}
+
+// brief is the dashboard in words, for a small window.
+func (a *App) brief(w int) []string {
+	n := a.count()
+	line := " " + bold.Render("Servers  ") + green.Render(fmt.Sprintf("%d reachable", n.up))
+	if n.down > 0 {
+		line += "  " + red.Render(fmt.Sprintf("%d not reachable", n.down))
+	}
+	if n.off > 0 {
+		line += "  " + yellow.Render(fmt.Sprintf("%d off", n.off))
+	}
+	if n.wait > 0 {
+		line += "  " + dim.Render(fmt.Sprintf("%d checking", n.wait))
 	}
 	if len(a.servers) == 0 && !a.serversLoading {
 		line = " " + bold.Render("Servers  ") + dim.Render("none yet: run  omega auth add hetzner <name>")
@@ -236,21 +288,5 @@ func (o *overview) view(a *App, w, h int) string {
 	if len(a.b.Services) == 0 {
 		sv = " " + bold.Render("Services ") + dim.Render("none yet: run  omega auth add cloudflare <name>")
 	}
-
-	rows := o.rows(a)
-	out := []string{"", line, gh, sv, "", " " + accent.Render("Needs attention") + dim.Render(fmt.Sprintf("  %d", len(rows))) + "  " + o.l.filterLine()}
-	if len(rows) == 0 {
-		msg := "Nothing right now."
-		if wait > 0 || a.serversLoading {
-			msg = "Nothing so far, still checking servers."
-		}
-		out = append(out, " "+green.Render(msg))
-	}
-	from, to := o.l.window(len(rows), h-len(out), alertID(rows))
-	for i := from; i < to; i++ {
-		r := rows[i]
-		mark := []string{cyan.Render("·"), yellow.Render("▲"), red.Render("●")}[r.sev]
-		out = append(out, row(w, i == o.l.cur, " "+mark+" "+bold.Render(cell(r.where, 24))+" "+r.text))
-	}
-	return strings.Join(out, "\n")
+	return []string{"", cell(line, w), cell(gh, w), cell(sv, w), ""}
 }

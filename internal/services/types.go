@@ -40,10 +40,11 @@ type Mail struct {
 	Days                []int64
 }
 
-// Traffic sums up web requests. Hours has one entry per hour, oldest first.
+// Traffic sums up web requests. Hours and Bad, the requests and 5xx replies,
+// have one entry per hour, oldest first.
 type Traffic struct {
 	Requests, Cached, Bytes, Threats, Errors int64 // Errors are 5xx replies
-	Hours                                    []int64
+	Hours, Bad                               []int64
 }
 
 // Action is something the user can do to an item.

@@ -7,11 +7,14 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/codexpert/omega/internal/github"
 	"github.com/codexpert/omega/internal/infra"
+	"github.com/codexpert/omega/internal/inspect"
 	"github.com/codexpert/omega/internal/services"
 )
 
@@ -169,4 +172,68 @@ func TestUpdateNotice(t *testing.T) {
 	found, err = true, nil
 	a.handle(a.checkUpdate()())
 	see(t, a, "a new version is available")
+}
+
+func TestDashboard(t *testing.T) {
+	a, _ := zoneApp(t)
+	a.items[1].Traffic.Bad = []int64{0, 4}
+	a.items = append(a.items, services.Item{ID: "m", Account: "pm", Kind: "postmark", Type: "mail server", Name: "Mail", Health: services.OK,
+		Mail: &services.Mail{Sent: 1000, Bounced: 120, Days: []int64{1, 2, 3, 4, 5, 6, 7}}})
+	a.b.GitHub, a.ghAt, a.viewer = struct{ GitHub }{}, time.Now(), "sam"
+	a.prs = github.List{Total: 40, Items: []github.Item{{ID: "p", Repo: "a/b", Checks: "FAILURE", Created: time.Now()}, {ID: "old", Repo: "a/b", Created: time.Now().AddDate(0, 0, -30)}}}
+	a.gotMetrics(metricsMsg{"s", inspect.Metrics{CPUPercent: 75, MemTotalKB: 100, MemUsedKB: 40}, nil})
+
+	now := time.Now()
+	a.sampleLoad(now.Add(-2 * time.Hour))
+	a.sampleLoad(now.Add(-30 * time.Second))
+	a.sampleLoad(now) // too soon
+	if len(a.load) != 1 || a.load[0].CPU != 75 || a.load[0].Mem != 40 {
+		t.Errorf("history %+v", a.load)
+	}
+	var saved []load
+	if a.b.Store.Load("load", &saved); len(saved) != 1 {
+		t.Errorf("saved %+v", saved)
+	}
+
+	for _, size := range [][2]int{{60, 12}, {80, 24}, {80, 36}, {120, 32}, {143, 40}, {150, 24}, {237, 60}, {400, 90}} {
+		a.w, a.h = size[0], size[1]
+		lines := strings.Split(a.render(), "\n")
+		if len(lines) != a.h {
+			t.Errorf("%v: %d lines", size, len(lines))
+		}
+		for _, l := range lines {
+			if n := ansi.StringWidth(l); n > a.w {
+				t.Errorf("%v: a line is %d wide: %q", size, n, ansi.Strip(l))
+			}
+		}
+		see(t, a, "Needs attention")
+	}
+	a.w, a.h = 160, 40
+	see(t, a, "Web traffic", "1.2M requests", "20.0k failed (1.6%)", "1.0k sent", "12.0% bounced", "40 PRs", "1 new", "1 failing", "1 up", "CPU 75%", "Busiest servers", "beacon")
+	a.w, a.h = 80, 24
+	see(t, a, "1 reachable", "40 open PRs")
+	a.w, a.h = 160, 40
+	a.items, a.servers, a.b.GitHub = nil, nil, nil
+	see(t, a, "omega auth add hetzner", "omega auth add cloudflare", "omega auth add postmark", "gh auth login")
+}
+
+func TestGraph(t *testing.T) {
+	plain := func(v []float64, w, rows int) string {
+		return ansi.Strip(strings.Join(graph(v, w, rows, always(cyan)), "|"))
+	}
+	for _, c := range []struct {
+		v    []float64
+		w, h int
+		want string
+	}{
+		{[]float64{0, 1, 2, -1}, 4, 2, "  █ | ██ "},
+		{[]float64{1, 2}, 8, 1, "▄▄▄ ███ "},
+		{[]float64{0.001, 100}, 2, 1, "▁█"},
+		{[]float64{0, 0}, 2, 1, "  "},
+		{nil, 3, 2, "   |   "},
+	} {
+		if got := plain(c.v, c.w, c.h); got != c.want {
+			t.Errorf("%v: %q, want %q", c.v, got, c.want)
+		}
+	}
 }

@@ -5,6 +5,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -31,8 +32,9 @@ func wave(n int, mid, swing, shift float64) []float64 {
 
 func demoTraffic(day, cached, threats, errors int64, shift float64) *services.Traffic {
 	t := &services.Traffic{Requests: day, Cached: cached, Bytes: day * 21_000, Threats: threats, Errors: errors}
-	for _, v := range wave(24, 100, 45, shift) {
-		t.Hours = append(t.Hours, int64(v))
+	for i, v := range wave(24, 100, 45, shift) {
+		t.Hours = append(t.Hours, int64(v/100*float64(day)/24))
+		t.Bad = append(t.Bad, errors/24*int64(btoi(i > 11 && i < 17)))
 	}
 	return t
 }
@@ -157,9 +159,15 @@ func TestScreenshots(t *testing.T) {
 		{Number: 33, Title: "Update the build image", Repo: "acme/infra", Author: "kim", Checks: "PENDING", Draft: true, Additions: 8, Deletions: 8},
 	} {
 		p.PR, p.ID, p.Updated = true, p.Title, now.Add(-time.Duration(i*i*50+9)*time.Minute)
+		p.Created = p.Updated
 		a.prs.Items = append(a.prs.Items, p)
 	}
 	a.prs.Total, a.issues.Total = 5, 38
+	for i, n := range []int{1, 0, 3, 2, 4, 1, 0, 2, 5, 3, 2, 6, 3, 2} {
+		for range n {
+			a.issues.Items = append(a.issues.Items, github.Item{Created: now.AddDate(0, 0, i-13)})
+		}
+	}
 
 	zones := &demoZones{}
 	a.b.Services = []services.Service{zones}
@@ -201,7 +209,16 @@ func TestScreenshots(t *testing.T) {
 		}, Containers: make([]inspect.Container, 3), Processes: make([]inspect.Process, 20)}, nil
 	}
 
-	save("overview", 22)
+	for i, v := range wave(60, 34, 14, 1) {
+		a.load = append(a.load, load{now.Add(time.Duration(i-59) * time.Minute), v, 58})
+	}
+	mail := services.Item{ID: "mail", Account: "acme-mail", Kind: "postmark", Type: "mail server", Name: "Acme Production", Health: services.OK,
+		Mail: &services.Mail{Sent: 18_420, Bounced: 203, Spam: 2, Days: []int64{2300, 2610, 1480, 1390, 3120, 4080, 3440}}}
+	zoneItems := a.items
+	a.items = append(slices.Clone(a.items), mail)
+	a.w = 160
+	save("overview", 28)
+	a.w, a.items = 150, zoneItems
 	press(a, "2")
 	save("servers", 16)
 	a.stack = []screen{newServer("queue-1", "queue-1")}

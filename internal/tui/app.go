@@ -129,6 +129,8 @@ type App struct {
 	itemsAgain bool
 	itemErrs   []string
 
+	load []load // the last hour, oldest first
+
 	update      bool // a newer Omega exists
 	updateTried time.Time
 }
@@ -184,6 +186,7 @@ func New(b Backend) *App {
 		b.Store.Load("issues", &a.issues)
 		b.Store.Load("viewer", &a.viewer)
 	}
+	b.Store.Load("load", &a.load)
 	a.itemsAt = b.Store.Load("services", &a.items)
 	a.items = slices.DeleteFunc(a.items, func(it services.Item) bool { return a.service(it) == nil })
 	return a
@@ -529,6 +532,7 @@ func (a *App) handle(msg tea.Msg) tea.Cmd {
 		return cmd
 	case tickMsg:
 		now := time.Time(m)
+		a.sampleLoad(now)
 		cmds := []tea.Cmd{tick(), a.poll(now), a.top().update(a, msg)}
 		if now.Sub(a.serversTried) > a.b.Config.Refresh.Servers {
 			cmds = append(cmds, a.loadServers())

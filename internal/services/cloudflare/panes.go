@@ -138,7 +138,7 @@ func (c *Client) traffic(ctx context.Context, zones []zone) map[string]*services
 				mu.Lock()
 				defer mu.Unlock()
 				for _, id := range batch { // a zone without requests may be left out of the reply
-					out[id] = &services.Traffic{Hours: make([]int64, 24)}
+					out[id] = &services.Traffic{Hours: make([]int64, 24), Bad: make([]int64, 24)}
 				}
 				for _, a := range d.Viewer.Accounts {
 					for _, z := range a.Zones {
@@ -154,6 +154,7 @@ func (c *Client) traffic(ctx context.Context, zones []zone) map[string]*services
 							t.Errors += g.failed()
 							if i := int(g.Dimensions.Datetime.Sub(since) / time.Hour); i >= 0 && i < 24 {
 								t.Hours[i] += g.Sum.Requests
+								t.Bad[i] += g.failed()
 							}
 						}
 					}
