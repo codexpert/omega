@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"slices"
 	"strings"
@@ -241,6 +243,28 @@ func TestServers(t *testing.T) {
 	var got []infra.Server
 	if err := json.Unmarshal([]byte(f.out.String()), &got); err != nil || len(got) != 1 {
 		t.Errorf("json: %v %s", err, f.out.String())
+	}
+}
+
+func TestUpdateCommand(t *testing.T) {
+	f := newFake(t)
+	updated, found := 0, true
+	f.d.Update = func(_ context.Context, w io.Writer) error { updated++; fmt.Fprintln(w, "Building"); return nil }
+	f.d.UpdateAvailable = func(context.Context) (bool, error) { return found, nil }
+	if out := f.run(t, 0, "update", "--check"); !strings.Contains(out, "omega update") || updated != 0 {
+		t.Errorf("check: %q, updated %d", out, updated)
+	}
+	found = false
+	if out := f.run(t, 0, "update", "--check"); !strings.Contains(out, "up to date") {
+		t.Errorf("check: %q", out)
+	}
+	if out := f.run(t, 0, "update"); !strings.Contains(out, "Building") || updated != 1 {
+		t.Errorf("update: %q, updated %d", out, updated)
+	}
+	f.run(t, 2, "update", "--force")
+	f.d.Update = func(context.Context, io.Writer) error { return errors.New("does not build") }
+	if out := f.run(t, 1, "update"); !strings.Contains(out, "does not build") {
+		t.Errorf("failed update: %q", out)
 	}
 }
 

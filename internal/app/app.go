@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"io"
 	"slices"
 	"sync"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/codexpert/omega/internal/infra/hetzner"
 	"github.com/codexpert/omega/internal/inspect"
 	"github.com/codexpert/omega/internal/ops"
+	"github.com/codexpert/omega/internal/selfupdate"
 	"github.com/codexpert/omega/internal/services"
 	"github.com/codexpert/omega/internal/services/bunny"
 	"github.com/codexpert/omega/internal/services/cloudflare"
@@ -242,7 +244,7 @@ func New(cfg config.Config) (*App, error) {
 
 func (a *App) Close() { a.ssh.Close() }
 
-func (a *App) Backend(ctx context.Context) (tui.Backend, error) {
+func (a *App) Backend(ctx context.Context, version string) (tui.Backend, error) {
 	st, err := store.New(config.Home())
 	if err != nil {
 		return tui.Backend{}, err
@@ -295,6 +297,9 @@ func (a *App) Backend(ctx context.Context) (tui.Backend, error) {
 		Services: a.svcs,
 		Warnings: a.warn,
 	}
+	if u, err := selfupdate.New(version); err == nil && u.Known() {
+		b.UpdateAvailable = u.Available
+	}
 	if len(a.cfg.GitHub.Orgs) > 0 {
 		if token, err := github.Token(ctx); err != nil {
 			b.Warnings = append(b.Warnings, err.Error())
@@ -315,8 +320,23 @@ func CLI(version string) cli.Deps {
 		}
 		return New(cfg)
 	})
+	updater := sync.OnceValues(func() (*selfupdate.Updater, error) { return selfupdate.New(version) })
 	return cli.Deps{
-		Version: version,
+		Version: selfupdate.Version(version),
+		Update: func(ctx context.Context, w io.Writer) error {
+			u, err := updater()
+			if err != nil {
+				return err
+			}
+			return u.Update(ctx, w)
+		},
+		UpdateAvailable: func(ctx context.Context) (bool, error) {
+			u, err := updater()
+			if err != nil {
+				return false, err
+			}
+			return u.Available(ctx)
+		},
 		Verify: func(ctx context.Context, acc config.Account, token string) (string, error) {
 			if p := provider(acc, token); p != nil {
 				l, err := p.List(ctx)

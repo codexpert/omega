@@ -24,7 +24,7 @@ import (
 	"github.com/codexpert/omega/internal/sshx"
 )
 
-// Deps are the pieces Run needs. Verify, Servers, GitHubLogin and Probe are
+// Deps are the pieces Run needs. The functions without a default below are
 // required; every other field has a working default when left zero.
 type Deps struct {
 	// Verify makes one read call with the token and describes the result,
@@ -33,6 +33,9 @@ type Deps struct {
 	Servers     func(ctx context.Context) ([]infra.Server, []error)
 	GitHubLogin func(ctx context.Context) (string, error)
 	Probe       func(ctx context.Context, t sshx.Target) error
+	// Update installs the newest version. UpdateAvailable only looks for one.
+	Update          func(ctx context.Context, w io.Writer) error
+	UpdateAvailable func(ctx context.Context) (bool, error)
 
 	Stdin          io.Reader
 	Stdout, Stderr io.Writer
@@ -92,6 +95,7 @@ With no command, omega opens the terminal app.
   auth remove <name>                      delete an account and its token
   doctor [--ssh]                          check the setup (--ssh logs in to every server)
   servers [--json]                        list servers
+  update [--check]                        install the newest version (--check only looks)
   config                                  print the config file path
   version                                 print the version
   help                                    show this help
@@ -115,6 +119,8 @@ func Run(args []string, d Deps) int {
 		err = d.doctor(len(rest) > 0)
 	case cmd == "servers" && onlyFlag(rest, "--json"):
 		err = d.servers(len(rest) > 0)
+	case cmd == "update" && onlyFlag(rest, "--check"):
+		err = d.update(len(rest) > 0)
 	case cmd == "config" && len(rest) == 0:
 		fmt.Fprintln(d.Stdout, config.Path())
 	case (cmd == "version" || cmd == "--version") && len(rest) == 0:
@@ -161,6 +167,24 @@ func clean(s string) string {
 		}
 		return r
 	}, s)
+}
+
+func (d *Deps) update(check bool) error {
+	ctx, cancel := timeout(10 * time.Minute) // the first build can be slow
+	defer cancel()
+	if !check {
+		return d.Update(ctx, d.Stdout)
+	}
+	found, err := d.UpdateAvailable(ctx)
+	if err != nil {
+		return err
+	}
+	if found {
+		fmt.Fprintln(d.Stdout, "A new version is available. Run: omega update")
+	} else {
+		fmt.Fprintln(d.Stdout, "Omega is up to date")
+	}
+	return nil
 }
 
 func (d *Deps) servers(asJSON bool) error {

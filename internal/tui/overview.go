@@ -26,6 +26,9 @@ func (a *App) alerts() []alert {
 	add := func(sev int, where, text string, open func() tea.Cmd) {
 		out = append(out, alert{sev, clean(where), clean(text), open})
 	}
+	if a.update {
+		add(0, "omega", "a new version is available: quit and run  omega update", nil)
+	}
 	for _, w := range a.b.Warnings {
 		add(1, "setup", w, nil)
 	}
@@ -211,7 +214,7 @@ func (o *overview) view(a *App, w, h int) string {
 		gh = " " + bold.Render("GitHub   ") + dim.Render("loading...")
 	}
 	if a.b.GitHub == nil {
-		gh = " " + bold.Render("GitHub   ") + dim.Render("not set up")
+		gh = " " + bold.Render("GitHub   ") + dim.Render("not set up: run  gh auth login  and list your organizations in the file shown by  omega config")
 	}
 	sv := " " + bold.Render("Services ") + plural(len(a.items), "item")
 	var requests, failed, mails int64

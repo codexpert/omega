@@ -155,3 +155,18 @@ func TestCrowdsAreGrouped(t *testing.T) {
 		t.Errorf("%d rows", len(v.rows(a)))
 	}
 }
+
+func TestUpdateNotice(t *testing.T) {
+	a := testApp(t, false)
+	if a.checkUpdate() != nil {
+		t.Error("nothing to check with")
+	}
+	found, err := false, errors.New("offline")
+	a.b.UpdateAvailable = func(context.Context) (bool, error) { return found, err }
+	if msg := a.checkUpdate()(); msg != nil {
+		t.Errorf("a failed check said %v", msg)
+	}
+	found, err = true, nil
+	a.handle(a.checkUpdate()())
+	see(t, a, "a new version is available")
+}

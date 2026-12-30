@@ -47,6 +47,8 @@ type Backend struct {
 
 	GitHub   GitHub
 	Services []services.Service
+	// UpdateAvailable looks for a newer Omega; nil when that cannot be told.
+	UpdateAvailable func(context.Context) (bool, error)
 	// Warnings found while starting, such as an account with no saved token.
 	Warnings []string
 }
@@ -126,6 +128,9 @@ type App struct {
 	itemsBusy  bool
 	itemsAgain bool
 	itemErrs   []string
+
+	update      bool // a newer Omega exists
+	updateTried time.Time
 }
 
 type (
@@ -153,11 +158,12 @@ type (
 		text string
 		bad  bool
 	}
-	toastEnd int
-	modalMsg struct{ m modal }
-	pushMsg  struct{ s screen }
-	quitMsg  struct{}
-	doneMsg  struct {
+	updateMsg bool
+	toastEnd  int
+	modalMsg  struct{ m modal }
+	pushMsg   struct{ s screen }
+	quitMsg   struct{}
+	doneMsg   struct {
 		id                           int
 		target, action, refresh, out string
 		err                          error
@@ -184,7 +190,7 @@ func New(b Backend) *App {
 }
 
 func (a *App) Init() tea.Cmd {
-	return tea.Batch(a.loadServers(), a.loadGitHub(), a.loadItems(), tick())
+	return tea.Batch(a.loadServers(), a.loadGitHub(), a.loadItems(), a.checkUpdate(), tick())
 }
 
 func tick() tea.Cmd {
@@ -293,6 +299,23 @@ func (a *App) loadItems() tea.Cmd {
 		}
 		wg.Wait()
 		return m
+	}
+}
+
+// checkUpdate looks for a newer Omega. Failures are left alone: being offline
+// is not worth a message here, and "omega update" explains them.
+func (a *App) checkUpdate() tea.Cmd {
+	a.updateTried = time.Now()
+	if a.b.UpdateAvailable == nil {
+		return nil
+	}
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(a.ctx, 30*time.Second)
+		defer cancel()
+		if found, err := a.b.UpdateAvailable(ctx); err == nil {
+			return updateMsg(found)
+		}
+		return nil
 	}
 }
 
@@ -516,7 +539,13 @@ func (a *App) handle(msg tea.Msg) tea.Cmd {
 		if now.Sub(a.itemsTried) > 10*time.Minute {
 			cmds = append(cmds, a.loadItems())
 		}
+		if now.Sub(a.updateTried) > time.Hour {
+			cmds = append(cmds, a.checkUpdate())
+		}
 		return tea.Batch(cmds...)
+	case updateMsg:
+		a.update = bool(m)
+		return nil
 	case serversMsg:
 		a.gotServers(m)
 		if a.serversAgain {

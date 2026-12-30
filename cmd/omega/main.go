@@ -15,7 +15,8 @@ import (
 	"github.com/codexpert/omega/internal/tui"
 )
 
-var version = "0.1.0"
+// version is set by scripts/build.sh for releases.
+var version = "dev"
 
 func main() {
 	if len(os.Args) > 1 {
@@ -40,7 +41,7 @@ func run() error {
 		return err
 	}
 	defer a.Close()
-	b, err := a.Backend(context.Background())
+	b, err := a.Backend(context.Background(), version)
 	if err != nil {
 		return err
 	}
