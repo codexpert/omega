@@ -1,0 +1,5 @@
+[Service]
+ExecStart=/bin/sleep infinity
+ExecReload=/bin/echo omega-ok-reloaded
+[Install]
+WantedBy=multi-user.target

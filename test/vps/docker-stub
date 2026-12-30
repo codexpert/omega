@@ -1,0 +1,12 @@
+#!/bin/sh
+# Stands in for the engine: only root may reach the "daemon".
+if [ "$(id -u)" != 0 ]; then
+	echo "permission denied while trying to connect to the Docker daemon socket" >&2
+	exit 1
+fi
+if [ "$1" = logs ]; then
+	exec tail -n 5 -F /var/log/container.log
+fi
+echo "$*" >>/var/log/docker-calls
+for last; do :; done
+echo "$last"

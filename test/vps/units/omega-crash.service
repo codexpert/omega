@@ -1,0 +1,4 @@
+[Service]
+ExecStart=/bin/sh -c 'echo omega-crash-says-no; exit 1'
+[Install]
+WantedBy=multi-user.target

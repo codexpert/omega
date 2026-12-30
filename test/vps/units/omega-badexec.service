@@ -1,0 +1,5 @@
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'echo omega-badexec-says-no; exit 3'
+[Install]
+WantedBy=multi-user.target
