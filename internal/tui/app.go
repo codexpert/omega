@@ -33,7 +33,7 @@ type Backend struct {
 	Store  *store.Store
 
 	Servers  func(context.Context) ([]infra.Server, []error)
-	HasPower func(infra.Server) bool // false: no provider API
+	Powers   func(infra.Server) []infra.Power // none: no provider API, or not allowed
 	Power    func(context.Context, infra.Server, infra.Power) error
 	RebootOS func(context.Context, sshx.Target) error
 

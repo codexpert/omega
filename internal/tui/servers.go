@@ -158,23 +158,33 @@ func (a *App) powerMenu(s infra.Server) tea.Cmd {
 		}}
 	}
 	var c []choice
-	if a.b.HasPower(s) {
-		via := func(p infra.Power) func(context.Context) error {
-			return func(ctx context.Context) error { return a.b.Power(ctx, s, p) }
+	can := a.b.Powers(s)
+	for _, o := range []struct {
+		power  infra.Power
+		off    bool // for a stopped server; the others are for a running one
+		effect string
+	}{
+		{infra.PowerOn, true, "Starts the server."},
+		{infra.Reboot, false, "Everything on this server goes offline until it is back up."},
+		{infra.Shutdown, false, "The server stops and stays off until you power it on. Most providers keep charging for it."},
+		{infra.PowerOff, false, "Cuts power without a clean shutdown. Unsaved data can be lost."},
+		{infra.Reset, false, "Cuts power and starts again without a clean shutdown. Unsaved data can be lost."},
+	} {
+		if !slices.Contains(can, o.power) || o.off && s.Status == infra.Running || !o.off && s.Status == infra.Stopped {
+			continue
 		}
-		if s.Status != infra.Running {
-			c = append(c, ask(string(infra.PowerOn), "Starts the server.", false, via(infra.PowerOn)))
+		c = append(c, ask(string(o.power), o.effect, !o.off, func(ctx context.Context) error { return a.b.Power(ctx, s, o.power) }))
+	}
+	// Without a clean reboot from the provider, the server can do it itself.
+	if !slices.Contains(can, infra.Reboot) && s.Status != infra.Stopped {
+		effect := "Everything on this server goes offline until it is back up. Omega asks the server itself, over SSH."
+		if !slices.Contains(can, infra.PowerOn) {
+			effect += " It cannot power it on if it fails to start."
 		}
-		if s.Status != infra.Stopped {
-			c = append(c,
-				ask(string(infra.Reboot), "Everything on this server goes offline until it is back up.", true, via(infra.Reboot)),
-				ask(string(infra.Shutdown), "The server stops and stays off until you power it on. Most providers keep charging for it.", true, via(infra.Shutdown)),
-				ask(string(infra.PowerOff), "Cuts power without a clean shutdown. Unsaved data can be lost.", true, via(infra.PowerOff)),
-				ask(string(infra.Reset), "Cuts power and starts again without a clean shutdown. Unsaved data can be lost.", true, via(infra.Reset)))
-		}
-	} else {
-		c = append(c, ask("reboot", "Everything on this server goes offline until it is back up. It has no provider API here, so Omega cannot power it on if it fails to start.", true,
-			func(ctx context.Context) error { return a.b.RebootOS(ctx, s.SSH) }))
+		c = append([]choice{ask("reboot", effect, true, func(ctx context.Context) error { return a.b.RebootOS(ctx, s.SSH) })}, c...)
+	}
+	if len(c) == 0 {
+		return warn("no power actions for this server; its account may only allow viewing (see: omega providers)")
 	}
 	return show(&menu{title: "Power: " + clean(s.Name) + " (" + string(s.Status) + ")", choices: c})
 }
@@ -221,7 +231,7 @@ func (v *serverList) view(a *App, w, h int) string {
 		if a.serversLoading {
 			return top + "\n\n Looking for servers..."
 		}
-		return top + "\n\n No servers yet. Quit and run one of these:\n\n   omega auth add hetzner <name>\n   omega auth add digitalocean <name>\n\n Or add other servers under \"servers\" in the file shown by:  omega config"
+		return top + "\n\n No servers yet. Quit and run one of these:\n\n   omega auth add hetzner <name>\n   omega server add <name> <user@address>\n\n Supported companies:  omega providers"
 	}
 	wide, mid := w >= 130, w >= 100
 	name := w - 48

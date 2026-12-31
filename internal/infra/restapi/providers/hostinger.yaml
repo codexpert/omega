@@ -1,0 +1,34 @@
+# https://developers.hostinger.com
+title: Hostinger
+help: |
+  Hostinger (https://hpanel.hostinger.com/profile/api): Account > API > create a
+  token. It can do everything your user can; Hostinger has no read-only version.
+api: https://developers.hostinger.com
+
+list:
+  path: /api/vps/v1/virtual-machines
+
+fields:
+  id: id
+  name: hostname
+  ip: [ipv4.address, ipv6.address]
+  size: plan
+  cpus: cpus
+  memory_mb: memory
+  disk_mb: disk
+  image: template.name
+  created: created_at
+  status: state
+
+status:
+  running: [running]
+  stopped: [stopped, suspended, destroyed]
+  busy: [starting, stopping, creating, initial, suspending, unsuspending, destroying, recreating, restoring, recovery, stopping_recovery]
+
+console: https://hpanel.hostinger.com/vps/{id}/overview
+
+# Hostinger's restart is a full stop and start, not a clean reboot.
+power:
+  power on: POST /api/vps/v1/virtual-machines/{id}/start
+  power off: POST /api/vps/v1/virtual-machines/{id}/stop
+  hard reset: POST /api/vps/v1/virtual-machines/{id}/restart

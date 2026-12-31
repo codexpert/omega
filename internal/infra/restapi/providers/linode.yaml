@@ -1,0 +1,39 @@
+# https://techdocs.akamai.com/linode-api/reference/get-linode-instances
+title: Linode
+help: |
+  Linode, now Akamai Cloud (https://cloud.linode.com/profile/tokens):
+  Create a Personal Access Token.
+  To view: Linodes > Read Only. For power actions: Linodes > Read/Write.
+api: https://api.linode.com
+
+list:
+  path: /v4/linode/instances?page_size=500
+  items: data
+  page_param: page
+  pages: pages
+
+fields:
+  id: id
+  name: label
+  ip: [ipv4, ipv6]
+  region: region
+  size: type
+  cpus: specs.vcpus
+  memory_mb: specs.memory
+  disk_mb: specs.disk
+  image: image
+  tags: tags
+  created: created
+  status: status
+
+status:
+  running: [running]
+  stopped: [offline, stopped, billing_suspension]
+  busy: [booting, busy, rebooting, shutting_down, provisioning, deleting, migrating, rebuilding, cloning, restoring]
+
+console: https://cloud.linode.com/linodes/{id}
+
+power:
+  power on: POST /v4/linode/instances/{id}/boot
+  reboot: POST /v4/linode/instances/{id}/reboot
+  shut down: POST /v4/linode/instances/{id}/shutdown

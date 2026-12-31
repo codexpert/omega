@@ -1,0 +1,41 @@
+# https://www.vultr.com/api/
+title: Vultr
+help: |
+  Vultr (https://console.vultr.com): Account > API > Enable API, then copy the
+  key. Under Access Control on the same page, allow the address of this computer.
+  The key has full access; Vultr has no read-only version of it.
+api: https://api.vultr.com
+
+list:
+  path: /v2/instances?per_page=500
+  items: instances
+  next: meta.links.next
+  next_param: cursor
+
+fields:
+  id: id
+  name: [label, hostname]
+  ip: [main_ip, v6_main_ip]
+  private_ip: internal_ip
+  region: region
+  size: plan
+  cpus: vcpu_count
+  memory_mb: ram
+  disk_gb: disk
+  image: os
+  tags: tags
+  created: date_created
+  status: power_status
+
+status:
+  running: [running]
+  stopped: [stopped]
+
+console: https://console.vultr.com/subs/?id={id}
+
+# Vultr's restart is a hard one, and its documentation does not promise a clean
+# stop for every kind of server. So both are listed as the hard version.
+power:
+  power on: POST /v2/instances/{id}/start
+  power off: POST /v2/instances/{id}/halt
+  hard reset: POST /v2/instances/{id}/reboot

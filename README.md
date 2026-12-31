@@ -17,7 +17,7 @@ Nothing is installed on your servers. Omega uses your own `ssh`, your `gh` login
 
 ## Contents
 
-[Install](#install) · [First run](#first-run) · [Screens](#screens) · [Commands](#commands) · [Accounts](#accounts) · [Server logins and overrides](#server-logins-and-overrides) · [Settings](#settings) · [Keys](#keys) · [Safety](#safety) · [Problems](#problems) · [Development](#development)
+[Install](#install) · [First run](#first-run) · [Screens](#screens) · [Commands](#commands) · [Accounts](#accounts) · [Servers from any company](#servers-from-any-company) · [Server logins and overrides](#server-logins-and-overrides) · [Settings](#settings) · [Keys](#keys) · [Safety](#safety) · [Problems](#problems) · [Development](#development)
 
 ## Install
 
@@ -141,6 +141,9 @@ When 20 or more items of one kind have a problem, such as customers' unverified 
 | `omega auth add <type> <name> --ssh-user <user>` | Same, and sets the SSH login for that account's servers |
 | `omega auth list` | Lists accounts and whether their token is saved |
 | `omega auth remove <name>` | Deletes the account and its token from this computer. Revoke the token at the provider too |
+| `omega server add <name> <user@address>` | Adds one server of any company, after checking the login |
+| `omega server remove <name>` | Forgets a server added this way. The server itself is not touched |
+| `omega providers` | Lists the companies Omega can find servers at |
 | `omega doctor` | Checks the config, `ssh`, GitHub and every account |
 | `omega doctor --ssh` | Same, and logs in to every server |
 | `omega servers` | Prints all servers |
@@ -151,7 +154,7 @@ When 20 or more items of one kind have a problem, such as customers' unverified 
 | `omega version` | Prints the version |
 | `omega help` | Prints this list |
 
-Types: `hetzner`, `digitalocean`, `cloudflare`, `bunny`, `postmark`, `postshiba`.
+Types: `hetzner`, `digitalocean`, `vultr`, `linode`, `hostinger`, `cloudflare`, `bunny`, `postmark`, `postshiba`, and any company you [add yourself](#servers-from-any-company).
 
 ## Accounts
 
@@ -160,6 +163,7 @@ Types: `hetzner`, `digitalocean`, `cloudflare`, `bunny`, `postmark`, `postshiba`
 ```sh
 omega auth add hetzner      acme-hetzner
 omega auth add digitalocean acme-do
+omega auth add vultr        acme-vultr
 omega auth add cloudflare   acme-cf
 omega auth add bunny        acme-bunny
 omega auth add postmark     acme-postmark
@@ -181,14 +185,28 @@ omega auth add hetzner acme-staging
 - Every name must be unique, even across providers. Use letters, digits, dots, dashes or underscores, up to 32 characters.
 - **Hetzner:** a token covers one project, so add one account per project.
 - **Cloudflare:** one token can cover several Cloudflare accounts. If it does, you need only one entry, and the OWNER column shows which account a domain belongs to.
+- **Vultr, Linode, Hostinger:** power actions through the company are off until you add `--power`: `omega auth add vultr acme-vultr --power`. `--no-power` turns them off again.
 - **Postmark:** use the *Account* API token, not a server token.
 - **PostShiba:** use a Full access key, or a safer Support key entered as `TEAMID:KEY`, which shows team health only.
 
 A token can also come from the environment, which wins over the keychain: `OMEGA_TOKEN_ACME_CF` for the account `acme-cf`. The account must still be in `accounts.yaml`.
 
+## Servers from any company
+
+Monitoring, logs, services, containers, commands and reboots only need SSH, so they work for a server of any company. Hosts in `~/.ssh/config` are listed by themselves. To add another server:
+
+```sh
+omega server add legacy-db root@203.0.113.20 --provider ovh
+omega server add shop deploy@shop.example:2222 --key ~/.ssh/shop
+```
+
+Omega logs in once to check it, and saves nothing if that fails (`--no-check` skips this). `--provider` is only a label.
+
+With an API token, Omega also finds new servers by itself, knows which ones are off, and can power them on. `omega providers` lists the companies this works for. To add one whose API uses a token, describe it in a small file; no Go needed: [docs/providers.md](docs/providers.md).
+
 ## Server logins and overrides
 
-Omega finds servers through Hetzner, DigitalOcean and `~/.ssh/config`, and logs in to the ones from a provider as `root`. If you connect another way, say so in `config.yaml`, then restart Omega.
+Omega finds servers through your accounts and `~/.ssh/config`, and logs in to the ones from a provider as `root`. If you connect another way, say so in `config.yaml`, then restart Omega.
 
 **One server.** If you use `ssh ploi@203.0.113.10` for the server named `web-1`:
 
@@ -223,7 +241,7 @@ ssh:
 
 The most specific setting wins: an override, then the account, then `ssh: user:`. If a provider's server is also in `~/.ssh/config`, that entry is used for the login.
 
-**Servers from any other company:**
+**Servers from any other company**, if you prefer the file over `omega server add`:
 
 ```yaml
 servers:
@@ -251,6 +269,8 @@ Everything is in `~/.omega`, or in `$OMEGA_HOME` if you set it:
 |---|---|
 | `config.yaml` | Your settings, with comments. Omega never edits it |
 | `accounts.yaml` | Account names, written by `omega auth`. No tokens |
+| `servers.yaml` | Servers added with `omega server add` |
+| `providers/` | Your own [provider files](docs/providers.md) |
 | `audit.jsonl` | Every action taken from Omega, including the text of commands you run |
 | `cache/` | Last known data, for a fast start |
 
@@ -322,11 +342,11 @@ OMEGA_LIVE_POSTSHIBA=<account> go test ./internal/tui                 # reads a 
 ./docs/screenshots.sh                                                 # redraws the screenshots (macOS)
 ```
 
-Reading from Hetzner, Cloudflare, Postmark, PostShiba and GitHub is tested with real accounts; actions on them are tested against simulated replies. DigitalOcean and Bunny are tested only against simulated replies so far.
+Reading from Hetzner, Cloudflare, Postmark, PostShiba and GitHub is tested with real accounts; actions on them are tested against simulated replies. DigitalOcean, Bunny, Vultr, Linode and Hostinger are tested only against simulated replies so far.
 
 **Releases.** Every push to `main` that changes more than documentation is tested and published as a release by `.github/workflows/release.yml`. `scripts/build.sh <version> <folder>` builds the same files locally.
 
-**Adding a provider.** Servers: implement `infra.Provider`. Anything else: implement `services.Service`, and `services.Paneler` for a page with several views (see `internal/services/cloudflare/panes.go`). Then add it to `internal/app/app.go`, `config.AccountTypes` and the guide in `internal/cli/auth.go`.
+**Adding a provider.** Servers: write a [provider file](docs/providers.md) and put it in `internal/infra/restapi/providers`, with an example reply in the test. If its API needs more than that, implement `infra.Provider`. Anything else: implement `services.Service`, and `services.Paneler` for a page with several views (see `internal/services/cloudflare/panes.go`). Then add it to `internal/app/app.go`, `config.AccountTypes` and the guide in `internal/cli/auth.go`.
 
 ## License
 

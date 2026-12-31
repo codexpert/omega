@@ -24,7 +24,7 @@ func testApp(t *testing.T, readOnly bool) *App {
 	}
 	c, _ := config.Parse(nil)
 	c.ReadOnly = readOnly
-	return New(Backend{Config: c, Store: st, HasPower: func(infra.Server) bool { return true }})
+	return New(Backend{Config: c, Store: st, Powers: func(infra.Server) []infra.Power { return infra.Powers }})
 }
 
 func press(a *App, keys ...string) {
@@ -193,5 +193,49 @@ func TestQuitWaitsForActions(t *testing.T) {
 	}
 	if e := a.b.Store.Events(1); len(e) != 1 || !strings.Contains(e[0].Error, "unknown") {
 		t.Errorf("the interrupted action was not recorded: %+v", e)
+	}
+}
+
+func TestPowerMenuOffersWhatTheProviderCan(t *testing.T) {
+	some := []infra.Power{infra.PowerOn, infra.PowerOff, infra.Reset}
+	for _, tt := range []struct {
+		can    []infra.Power
+		status infra.Status
+		want   string
+		via    string // how the reboot is done
+	}{
+		{infra.Powers, infra.Running, "reboot,shut down,power off,hard reset", "provider"},
+		{infra.Powers, infra.Stopped, "power on", ""},
+		{some, infra.Running, "reboot,power off,hard reset", "ssh"},
+		{some, infra.Stopped, "power on", ""},
+		{nil, infra.Unknown, "reboot", "ssh"},
+		{nil, infra.Stopped, "", ""},
+	} {
+		a, via := testApp(t, false), ""
+		a.b.Powers = func(infra.Server) []infra.Power { return tt.can }
+		a.b.RebootOS = func(context.Context, sshx.Target) error { via = "ssh"; return nil }
+		a.b.Power = func(context.Context, infra.Server, infra.Power) error { via = "provider"; return nil }
+		a.servers = []infra.Server{{ID: "x", Name: "web", Status: tt.status}}
+		press(a, "2", "p")
+		var got []string
+		if m, ok := a.modal.(*menu); ok {
+			for _, c := range m.choices {
+				got = append(got, c.label)
+			}
+		}
+		if s := strings.Join(got, ","); s != tt.want {
+			t.Errorf("%v, %s: %s", tt.can, tt.status, s)
+		}
+		if tt.via == "" {
+			continue
+		}
+		press(a, "enter", "w", "e", "b")
+		_, cmd := a.modal.(*confirm).update(tea.KeyPressMsg{Code: tea.KeyEnter})
+		if cmd == nil {
+			t.Fatal("the right name was refused")
+		}
+		if d := cmd().(startMsg).run().(doneMsg); d.err != nil || via != tt.via {
+			t.Errorf("%v: rebooted through %q, %v", tt.can, via, d.err)
+		}
 	}
 }

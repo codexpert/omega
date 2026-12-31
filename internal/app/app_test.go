@@ -105,3 +105,31 @@ func TestAnOutageKeepsKnownServers(t *testing.T) {
 		}
 	}
 }
+
+func TestConnect(t *testing.T) {
+	t.Setenv("OMEGA_HOME", t.TempDir())
+	for typ, powers := range map[string]int{"hetzner": 5, "digitalocean": 5, "linode": 0, "vultr": 0} {
+		p, s, err := connect(config.Account{Name: "a", Type: typ}, "x")
+		if err != nil || p == nil || s != nil || p.Kind() != typ || len(infra.PowersOf(p)) != powers {
+			t.Errorf("%s: %v %v %v", typ, p, s, err)
+		}
+	}
+	if p, _, _ := connect(config.Account{Name: "a", Type: "linode", Power: true}, "x"); len(infra.PowersOf(p)) != 3 {
+		t.Error("power was not turned on")
+	}
+	if p, s, err := connect(config.Account{Name: "a", Type: "bunny"}, "x"); p != nil || s == nil || err != nil {
+		t.Error("bunny is a service")
+	}
+	if _, _, err := connect(config.Account{Name: "a", Type: "gone"}, "x"); err == nil {
+		t.Error("connected to a provider without a file")
+	}
+	if infra.PowersOf(nil) != nil {
+		t.Error("no provider has no power actions")
+	}
+}
+
+func TestFound(t *testing.T) {
+	if s := found([]infra.Server{{IP: "1.1.1.1", Status: infra.Running}, {Status: infra.Running}, {IP: "1.1.1.2", Status: infra.Unknown}}); s != "3 servers, 1 without a public address, 1 with an unknown status" {
+		t.Error(s)
+	}
+}

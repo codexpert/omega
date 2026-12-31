@@ -22,7 +22,7 @@ type Server struct {
 	ID         string // unique and stable: "<account>/<provider id>" or "ssh/<name>"
 	Name       string
 	Account    string // config account name, "" when there is no API
-	Kind       string // "hetzner", "digitalocean", or a free label
+	Kind       string // the account's type, or a free label
 	ProviderID string
 	Status     Status
 	IP         string // public IPv4, else public IPv6
@@ -48,6 +48,25 @@ const (
 	PowerOff Power = "power off" // like pulling the plug
 	Reset    Power = "hard reset"
 )
+
+// Powers is every power action.
+var Powers = []Power{PowerOn, Reboot, Shutdown, PowerOff, Reset}
+
+// Limited is a Provider that offers only some power actions, or none.
+type Limited interface {
+	Powers() []Power
+}
+
+// PowersOf returns what a provider can do. It accepts nil, for no provider.
+func PowersOf(p Provider) []Power {
+	if p == nil {
+		return nil
+	}
+	if l, ok := p.(Limited); ok {
+		return l.Powers()
+	}
+	return Powers
+}
 
 // Provider is one cloud account.
 type Provider interface {

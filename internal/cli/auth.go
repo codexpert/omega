@@ -13,6 +13,7 @@ import (
 	"unicode"
 
 	"github.com/codexpert/omega/internal/config"
+	"github.com/codexpert/omega/internal/infra/restapi"
 )
 
 // guides says where each provider's token is made and what to allow it.
@@ -81,9 +82,11 @@ func (d *Deps) auth(args []string) error {
 	return fmt.Errorf("use auth add, auth list or auth remove <name>; %w", errUsage)
 }
 
-func parseAdd(args []string) (config.Account, error) {
+// parseAdd also returns --power or --no-power, if one was given.
+func parseAdd(args []string) (config.Account, string, error) {
 	var a config.Account
 	var pos []string
+	power := ""
 	for i := 0; i < len(args); i++ {
 		flag, value, inline := strings.Cut(args[i], "=")
 		switch {
@@ -93,36 +96,41 @@ func parseAdd(args []string) (config.Account, error) {
 				value = args[i]
 			}
 			if !sshUser.MatchString(value) {
-				return a, fmt.Errorf("--ssh-user needs a login name; %w", errUsage)
+				return a, "", fmt.Errorf("--ssh-user needs a login name; %w", errUsage)
 			}
 			a.SSHUser = value
+		case args[i] == "--power" || args[i] == "--no-power":
+			power = args[i]
 		case strings.HasPrefix(args[i], "-"):
-			return a, fmt.Errorf("unknown option; %s; %w", notAsArgument, errUsage)
+			return a, "", fmt.Errorf("unknown option; %s; %w", notAsArgument, errUsage)
 		default:
 			pos = append(pos, args[i])
 		}
 	}
 	if len(pos) > 2 {
-		return a, fmt.Errorf("%s; %w", notAsArgument, errUsage)
+		return a, "", fmt.Errorf("%s; %w", notAsArgument, errUsage)
 	}
 	if len(pos) < 2 {
-		return a, fmt.Errorf("use auth add <type> <name> (types: %s); %w", strings.Join(config.AccountTypes, ", "), errUsage)
+		return a, "", fmt.Errorf("use auth add <type> <name> (types: %s); %w", strings.Join(config.Types(), ", "), errUsage)
 	}
 	a.Type, a.Name = pos[0], pos[1]
-	if !slices.Contains(config.AccountTypes, a.Type) {
-		return a, fmt.Errorf("unknown account type (supported: %s); %w", strings.Join(config.AccountTypes, ", "), errUsage)
+	if !slices.Contains(config.Types(), a.Type) {
+		return a, "", fmt.Errorf("unknown account type (supported: %s). For another company see: omega providers; %w", strings.Join(config.Types(), ", "), errUsage)
+	}
+	if power != "" && slices.Contains(config.AccountTypes, a.Type) {
+		return a, "", fmt.Errorf("%s is only for companies that come from a provider file; here the token's own permissions decide; %w", power, errUsage)
 	}
 	if len(a.Name) > maxName {
-		return a, fmt.Errorf("account name is over %d characters; if that was a token, %s; %w", maxName, notAsArgument, errUsage)
+		return a, "", fmt.Errorf("account name is over %d characters; if that was a token, %s; %w", maxName, notAsArgument, errUsage)
 	}
 	if !accountName.MatchString(a.Name) {
-		return a, fmt.Errorf("account name: use letters, digits, dot, dash or underscore; %w", errUsage)
+		return a, "", fmt.Errorf("account name: use letters, digits, dot, dash or underscore; %w", errUsage)
 	}
-	return a, nil
+	return a, power, nil
 }
 
 func (d *Deps) authAdd(args []string) error {
-	a, err := parseAdd(args)
+	a, power, err := parseAdd(args)
 	if err != nil {
 		return err
 	}
@@ -130,6 +138,17 @@ func (d *Deps) authAdd(args []string) error {
 	cfg, err := config.Load()
 	if err != nil {
 		return err
+	}
+	guide, canPower := guides[a.Type], false
+	if !slices.Contains(config.AccountTypes, a.Type) {
+		f, err := restapi.Load(config.ProvidersDir(), a.Type)
+		if err != nil {
+			return err
+		}
+		guide, canPower = f.Help, len(f.Power) > 0
+		if power == "--power" && !canPower {
+			return fmt.Errorf("the provider file of %s has no power actions", a.Type)
+		}
 	}
 	var old *config.Account
 	if i := slices.IndexFunc(cfg.Accounts, func(c config.Account) bool { return c.Name == a.Name }); i >= 0 {
@@ -140,10 +159,17 @@ func (d *Deps) authAdd(args []string) error {
 		if a.SSHUser == "" {
 			a.SSHUser = old.SSHUser
 		}
+		a.Power = old.Power
+	}
+	if power != "" {
+		a.Power = power == "--power"
 	}
 
-	if g := guides[a.Type]; g != "" {
-		fmt.Fprintf(d.Stdout, "%s\n\n", g)
+	if guide != "" {
+		for l := range strings.Lines(guide) {
+			fmt.Fprintln(d.Stdout, strings.TrimRight(clean(l), " "))
+		}
+		fmt.Fprintln(d.Stdout)
 	}
 	token, err := d.readToken()
 	if err != nil {
@@ -169,6 +195,12 @@ func (d *Deps) authAdd(args []string) error {
 		return fmt.Errorf("could not update the account list: %w", err)
 	}
 	fmt.Fprintf(d.Stdout, "Added %s account %q: %s\n", a.Type, a.Name, clean(summary))
+	switch {
+	case a.Power:
+		fmt.Fprintln(d.Stdout, "Power actions are on for this account. To turn them off, repeat the command with --no-power")
+	case canPower:
+		fmt.Fprintln(d.Stdout, "Power actions through the provider are off. To allow them, repeat the command with --power")
+	}
 	return nil
 }
 

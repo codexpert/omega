@@ -16,6 +16,7 @@ import (
 	"github.com/codexpert/omega/internal/infra"
 	"github.com/codexpert/omega/internal/infra/digitalocean"
 	"github.com/codexpert/omega/internal/infra/hetzner"
+	"github.com/codexpert/omega/internal/infra/restapi"
 	"github.com/codexpert/omega/internal/inspect"
 	"github.com/codexpert/omega/internal/ops"
 	"github.com/codexpert/omega/internal/selfupdate"
@@ -29,14 +30,23 @@ import (
 	"github.com/codexpert/omega/internal/tui"
 )
 
-func provider(a config.Account, token string) infra.Provider {
+// connect makes the client for an account: a source of servers, or a service.
+// Types without code of their own come from a provider file.
+func connect(a config.Account, token string) (infra.Provider, services.Service, error) {
 	switch a.Type {
 	case "hetzner":
-		return hetzner.New(a.Name, token)
+		return hetzner.New(a.Name, token), nil, nil
 	case "digitalocean":
-		return digitalocean.New(a.Name, token)
+		return digitalocean.New(a.Name, token), nil, nil
 	}
-	return nil
+	if s := service(a, token); s != nil {
+		return nil, s, nil
+	}
+	f, err := restapi.Load(config.ProvidersDir(), a.Type)
+	if err != nil {
+		return nil, nil, err
+	}
+	return restapi.New(a.Name, a.Type, token, f, a.Power), nil, nil
 }
 
 func service(a config.Account, token string) services.Service {
@@ -233,9 +243,13 @@ func New(cfg config.Config) (*App, error) {
 			a.warn = append(a.warn, acc.Name+": "+err.Error())
 			continue
 		}
-		if p := provider(acc, token); p != nil {
+		p, s, err := connect(acc, token)
+		switch {
+		case err != nil:
+			a.warn = append(a.warn, acc.Name+": "+err.Error())
+		case p != nil:
 			a.disc.providers = append(a.disc.providers, p)
-		} else if s := service(acc, token); s != nil {
+		default:
 			a.svcs = append(a.svcs, s)
 		}
 	}
@@ -266,10 +280,10 @@ func (a *App) Backend(ctx context.Context, version string) (tui.Backend, error) 
 		return nil
 	}
 	b := tui.Backend{
-		Config:   a.cfg,
-		Store:    st,
-		Servers:  a.disc.List,
-		HasPower: func(s infra.Server) bool { return find(s) != nil },
+		Config:  a.cfg,
+		Store:   st,
+		Servers: a.disc.List,
+		Powers:  func(s infra.Server) []infra.Power { return infra.PowersOf(find(s)) },
 		Power: func(ctx context.Context, s infra.Server, p infra.Power) error {
 			if pr := find(s); pr != nil {
 				return pr.Do(ctx, s, p)
@@ -310,6 +324,30 @@ func (a *App) Backend(ctx context.Context, version string) (tui.Backend, error) 
 	return b, nil
 }
 
+// found sums up a list of servers. What is missing usually points at a wrong
+// field in a provider file.
+func found(l []infra.Server) string {
+	out := fmt.Sprintf("%d servers", len(l))
+	for _, x := range []struct {
+		what string
+		miss func(infra.Server) bool
+	}{
+		{"without a public address", func(s infra.Server) bool { return s.IP == "" }},
+		{"with an unknown status", func(s infra.Server) bool { return s.Status == infra.Unknown }},
+	} {
+		n := 0
+		for _, s := range l {
+			if x.miss(s) {
+				n++
+			}
+		}
+		if n > 0 {
+			out += fmt.Sprintf(", %d %s", n, x.what)
+		}
+	}
+	return out
+}
+
 // CLI returns what the command line needs. The app is built on first use, so
 // "omega auth add" works even when another account is broken.
 func CLI(version string) cli.Deps {
@@ -338,15 +376,16 @@ func CLI(version string) cli.Deps {
 			return u.Available(ctx)
 		},
 		Verify: func(ctx context.Context, acc config.Account, token string) (string, error) {
-			if p := provider(acc, token); p != nil {
-				l, err := p.List(ctx)
-				return fmt.Sprintf("%d servers", len(l)), err
+			p, s, err := connect(acc, token)
+			if err != nil {
+				return "", err
 			}
-			if s := service(acc, token); s != nil {
+			if s != nil {
 				l, err := s.List(ctx)
 				return fmt.Sprintf("%d items", len(l)), err
 			}
-			return "", fmt.Errorf("unknown account type %q", acc.Type)
+			l, err := p.List(ctx)
+			return found(l), err
 		},
 		Servers: func(ctx context.Context) ([]infra.Server, []error) {
 			a, err := build()

@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/codexpert/omega/internal/infra/restapi"
 )
 
 type Config struct {
@@ -37,6 +39,9 @@ type Account struct {
 	Name    string `yaml:"name"`
 	Type    string `yaml:"type"`
 	SSHUser string `yaml:"ssh_user,omitempty"`
+	// Power allows power actions through a provider file. The providers in
+	// AccountTypes do not need it.
+	Power bool `yaml:"power,omitempty"`
 }
 
 // Manual is a server with no supported provider API.
@@ -70,19 +75,21 @@ type Refresh struct {
 	GitHub  time.Duration `yaml:"github"`
 }
 
-// AccountTypes are the providers with an API client.
+// AccountTypes are the providers with an API client in Omega itself. Others
+// come from provider files; see Types.
 var AccountTypes = []string{"hetzner", "digitalocean", "cloudflare", "bunny", "postmark", "postshiba"}
 
 const starter = `# Omega settings. API tokens are NOT stored here; add them with:
 #   omega auth add hetzner <name>
 #   omega auth add digitalocean <name>
-# Also supported: cloudflare, bunny, postmark, postshiba.
+# omega providers lists every supported company.
 
 # Your GitHub organizations, for example: [acme, acme-labs]
 github:
   orgs: []
 
-# Servers from providers without an API client, for example:
+# Servers from any other company. "omega server add" is an easier way, or list
+# them here:
 #   - name: legacy-db
 #     host: 203.0.113.10
 #     user: root
@@ -155,25 +162,123 @@ func Load() (Config, error) {
 	if c.Accounts, err = loadAccounts(); err != nil {
 		return c, fmt.Errorf("%s: %w", accountsPath(), err)
 	}
+	added, err := loadServers()
+	if err != nil {
+		return c, fmt.Errorf("%s: %w", serversPath(), err)
+	}
+	for _, s := range added {
+		if slices.ContainsFunc(c.Servers, func(m Manual) bool { return m.Name == s.Name }) {
+			return c, fmt.Errorf("server %q is in config.yaml and was also added with omega server add; run: omega server remove %s", s.Name, s.Name)
+		}
+	}
+	c.Servers = append(c.Servers, added...)
 	return c, nil
 }
 
-// Accounts live in a file of their own, which Omega writes. It never edits
-// config.yaml, so the user's comments and layout there are safe.
-func accountsPath() string { return filepath.Join(Home(), "accounts.yaml") }
+// ProvidersDir holds the user's own provider files.
+func ProvidersDir() string { return filepath.Join(Home(), "providers") }
 
-func loadAccounts() ([]Account, error) {
-	b, err := os.ReadFile(accountsPath())
+// Types lists every account type: Omega's own first, then provider files.
+func Types() []string {
+	files := slices.DeleteFunc(restapi.Names(ProvidersDir()), func(n string) bool { return slices.Contains(AccountTypes, n) })
+	return append(slices.Clone(AccountTypes), files...)
+}
+
+// Accounts and servers added by a command live in files of their own, which
+// Omega writes. It never edits config.yaml, so the user's comments and layout
+// there are safe.
+func accountsPath() string { return filepath.Join(Home(), "accounts.yaml") }
+func serversPath() string  { return filepath.Join(Home(), "servers.yaml") }
+
+// readList decodes a file that holds one list. No file means an empty list.
+func readList[T any](path string) ([]T, error) {
+	b, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	var l []Account
+	var l []T
 	d := yaml.NewDecoder(bytes.NewReader(b))
 	d.KnownFields(true)
 	if err := d.Decode(&l); err != nil && !errors.Is(err, io.EOF) {
+		return nil, err
+	}
+	return l, nil
+}
+
+func writeList(path, note string, l any) error {
+	b, err := yaml.Marshal(l)
+	if err != nil {
+		return err
+	}
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		path = real // keep a link into a dotfiles folder
+	}
+	if err := os.WriteFile(path+".tmp", append([]byte("# "+note+"\n"), b...), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(path+".tmp", path)
+}
+
+func loadServers() ([]Manual, error) {
+	l, err := readList[Manual](serversPath())
+	if err != nil {
+		return nil, err
+	}
+	return l, checkServers(l)
+}
+
+func checkServers(l []Manual) error {
+	seen := map[string]bool{}
+	for _, s := range l {
+		if s.Name == "" || s.Host == "" {
+			return errors.New("every server needs a name and a host")
+		}
+		if seen[s.Name] {
+			return fmt.Errorf("server name %q is used twice", s.Name)
+		}
+		seen[s.Name] = true
+	}
+	return nil
+}
+
+const serversNote = `Written by "omega server". Servers can also be listed in config.yaml.`
+
+// AddServer saves a server under a name that is not in use yet.
+func AddServer(m Manual) error {
+	c, err := Load()
+	if err != nil {
+		return err
+	}
+	if slices.ContainsFunc(c.Servers, func(x Manual) bool { return x.Name == m.Name }) {
+		return fmt.Errorf("there is already a server called %q", m.Name)
+	}
+	l, err := loadServers()
+	if err != nil {
+		return err
+	}
+	return writeList(serversPath(), serversNote, append(l, m))
+}
+
+// RemoveServer forgets a server that AddServer saved, and reports whether
+// there was one.
+func RemoveServer(name string) (bool, error) {
+	l, err := readList[Manual](serversPath())
+	if err != nil {
+		return false, err
+	}
+	n := len(l)
+	if l = slices.DeleteFunc(l, func(m Manual) bool { return m.Name == name }); len(l) == n {
+		return false, nil
+	}
+	return true, writeList(serversPath(), serversNote, l)
+}
+
+func loadAccounts() ([]Account, error) {
+	l, err := readList[Account](accountsPath())
+	if err != nil {
 		return nil, err
 	}
 	return l, checkAccounts(l)
@@ -185,8 +290,10 @@ func checkAccounts(l []Account) error {
 		if !nameRE.MatchString(a.Name) {
 			return fmt.Errorf("account name %q: use letters, digits, dot, dash or underscore", a.Name)
 		}
-		if !slices.Contains(AccountTypes, a.Type) {
-			return fmt.Errorf("account %q: unknown type %q (supported: %v)", a.Name, a.Type, AccountTypes)
+		// Whether the type exists is not checked here: one lost provider file
+		// must not stop everything else.
+		if !nameRE.MatchString(a.Type) {
+			return fmt.Errorf("account %q: invalid type %q", a.Name, a.Type)
 		}
 		// Names are compared as their environment variable, so one account's
 		// token can never be picked up by another.
@@ -202,23 +309,14 @@ func saveAccounts(l []Account) error {
 	if err := checkAccounts(l); err != nil {
 		return err
 	}
-	b, err := yaml.Marshal(l)
-	if err != nil {
-		return err
-	}
-	path := accountsPath()
-	if real, err := filepath.EvalSymlinks(path); err == nil {
-		path = real // keep a link into a dotfiles folder
-	}
-	b = append([]byte("# Written by \"omega auth\". Tokens are in the system keychain, not here.\n"), b...)
-	if err := os.WriteFile(path+".tmp", b, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(path+".tmp", path)
+	return writeList(accountsPath(), `Written by "omega auth". Tokens are in the system keychain, not here.`, l)
 }
 
 // SaveAccount adds an account, or updates the one with the same name.
 func SaveAccount(a Account) error {
+	if !slices.Contains(Types(), a.Type) {
+		return fmt.Errorf("account %q: unknown type %q", a.Name, a.Type)
+	}
 	l, err := loadAccounts()
 	if err != nil {
 		return err
@@ -255,15 +353,8 @@ func Parse(b []byte) (Config, error) {
 	if err := d.Decode(&c); err != nil && !errors.Is(err, io.EOF) {
 		return c, err
 	}
-	seen := map[string]bool{}
-	for _, s := range c.Servers {
-		if s.Name == "" || s.Host == "" {
-			return c, errors.New("every entry under servers needs a name and a host")
-		}
-		if seen[s.Name] {
-			return c, fmt.Errorf("server name %q is used twice", s.Name)
-		}
-		seen[s.Name] = true
+	if err := checkServers(c.Servers); err != nil {
+		return c, err
 	}
 	for _, g := range c.Logs {
 		if !globRE.MatchString(g) {

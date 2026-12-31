@@ -93,6 +93,10 @@ With no command, omega opens the terminal app.
   auth add <type> <name> [--ssh-user u]   save and check an API token
   auth list                               show accounts
   auth remove <name>                      delete an account and its token
+  server add <name> <user@address>        add one server of any company
+         [--port n] [--key file] [--provider label] [--no-check]
+  server remove <name>                    forget a server added this way
+  providers [show <name>]                 list supported companies, or print a provider file
   doctor [--ssh]                          check the setup (--ssh logs in to every server)
   servers [--json]                        list servers
   update [--check]                        install the newest version (--check only looks)
@@ -115,6 +119,10 @@ func Run(args []string, d Deps) int {
 	switch {
 	case cmd == "auth":
 		err = d.auth(rest)
+	case cmd == "server":
+		err = d.server(rest)
+	case cmd == "providers":
+		err = d.providers(rest)
 	case cmd == "doctor" && onlyFlag(rest, "--ssh"):
 		err = d.doctor(len(rest) > 0)
 	case cmd == "servers" && onlyFlag(rest, "--json"):
@@ -205,7 +213,7 @@ func (d *Deps) servers(asJSON bool) error {
 		}
 	} else if len(servers) == 0 {
 		if len(errs) == 0 {
-			fmt.Fprintln(d.Stdout, "No servers yet. Add an account: omega auth add <type> <name>")
+			fmt.Fprintln(d.Stdout, "No servers yet. Add an account:  omega auth add <type> <name>\nor one server:  omega server add <name> <user@address>")
 		}
 	} else {
 		w := tabwriter.NewWriter(d.Stdout, 0, 0, 2, ' ', 0)
